@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { ChartScatter, File, Info, Tag, SlidersHorizontal } from '@lucide/vue'
 
-defineProps<{ nicePoolOpen: boolean; experimentalMetadataOpen: boolean; fileMetadataOpen: boolean; detectionParametersOpen: boolean; appInformationOpen: boolean; disabled: boolean }>()
+defineProps<{
+  nicePoolOpen: boolean
+  experimentalMetadataOpen: boolean
+  fileMetadataOpen: boolean
+  detectionParametersOpen: boolean
+  appInformationOpen: boolean
+  /** Disables per-file panels (metadata / params). */
+  disabled: boolean
+  /** Disables NicePool (false when a package pooled table is available). */
+  nicePoolDisabled?: boolean
+}>()
 defineEmits<{ toggleNicePool: []; toggleExperimentalMetadata: []; toggleFileMetadata: []; toggleDetectionParameters: []; toggleAppInformation: [] }>()
 </script>
 
@@ -14,7 +24,7 @@ defineEmits<{ toggleNicePool: []; toggleExperimentalMetadata: []; toggleFileMeta
       type="button"
       class="icon-button"
       :class="{ active: nicePoolOpen }"
-      :disabled="disabled"
+      :disabled="nicePoolDisabled ?? disabled"
       aria-label="NicePool"
       title="NicePool"
       @click="$emit('toggleNicePool')"

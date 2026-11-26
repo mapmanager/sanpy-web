@@ -7,3 +7,5 @@ declare const __SANPY_WEB_BUILD_INFO__: {
   gitState: string | null
   builtEastern: string
 }
+
+declare module 'h5wasm'

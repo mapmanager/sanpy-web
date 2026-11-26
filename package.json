@@ -17,6 +17,7 @@
     "@lucide/vue": "^1.32.0",
     "@mapmanager/nicepool": "file:../mapmanager-web-components/packages/nicepool",
     "@mapmanager/signal-viewer": "file:../mapmanager-web-components/packages/signal-viewer",
+    "h5wasm": "^0.10.3",
     "hyparquet": "^1.29.2",
     "numcodecs": "^0.3.2",
     "papaparse": "^5.7.0",

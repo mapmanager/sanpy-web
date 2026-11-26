@@ -1,11 +1,39 @@
 <script setup lang="ts">
-import { NicePoolElement, createNicePoolState, registerNicePoolElement, type DatasetInput, type NicePoolPreset, type NicePoolRow, type NicePoolTheme, type PlotState } from '@mapmanager/nicepool'
+import {
+  NicePoolElement,
+  createNicePoolState,
+  registerNicePoolElement,
+  type ColumnSchema,
+  type DatasetInput,
+  type NicePoolPreset,
+  type NicePoolRow,
+  type NicePoolState,
+  type NicePoolTheme,
+  type PlotState,
+} from '@mapmanager/nicepool'
 import { nextTick, ref, watch } from 'vue'
 import { nicePoolDataset } from '../data/sanPyTable'
+import { packageNicePoolDataset } from '../data/sanPyPackageLoader'
+import type { SanPyPackageDatasetConfig } from '../models/sanPyPackage'
 import type { AnalysisResultDefinitions } from '../models/traceCollection'
 registerNicePoolElement()
-const props = defineProps<{ rows: NicePoolRow[]; definitions: AnalysisResultDefinitions; selectedPeakId: string | null; theme: NicePoolTheme }>()
-const emit = defineEmits<{ select: [id: string] }>()
+const props = defineProps<{
+  rows: NicePoolRow[]
+  definitions: AnalysisResultDefinitions
+  selectedPeakId: string | null
+  theme: NicePoolTheme
+  /** When set, use packaged NicePool columns instead of Zarr analysis definitions. */
+  columnSchema?: ColumnSchema[]
+  datasetConfig?: SanPyPackageDatasetConfig | null
+  nicePoolState?: NicePoolState | null
+  /** Packaged NicePool presets (passed through; empty for Zarr path). */
+  nicePoolPresets?: NicePoolPreset[] | null
+  title?: string
+  /** Optional package table switcher (all_spikes / file_summary). */
+  tableOptions?: ReadonlyArray<{ id: string; label: string }> | null
+  selectedTableId?: string | null
+}>()
+const emit = defineEmits<{ select: [id: string]; selectTable: [id: string] }>()
 const element = ref<NicePoolElement | null>(null)
 const warning = ref('')
 let controlsInitialized = false
@@ -50,24 +78,96 @@ function buildPresets(dataset: DatasetInput): NicePoolPreset[] {
   return presets
 }
 
-watch(() => [props.rows, props.definitions] as const, async ([rows]) => {
+function buildDataset(rows: NicePoolRow[]): DatasetInput {
+  if (props.columnSchema?.length && props.datasetConfig) {
+    // Plain-clone schema/config: NicePool validatePlotState uses structuredClone,
+    // which rejects Vue reactive Proxies from packageSource refs.
+    return packageNicePoolDataset(
+      rows,
+      plainJson(props.columnSchema),
+      plainJson(props.datasetConfig),
+    )
+  }
+  return nicePoolDataset(rows, props.definitions)
+}
+
+/** Deep plain copy for JSON-shaped NicePool payloads (state / presets / schema). */
+function plainJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+watch(() => [props.rows, props.definitions, props.columnSchema, props.datasetConfig, props.nicePoolState, props.nicePoolPresets] as const, async ([rows]) => {
   await nextTick()
   if (!element.value) return
   if (!controlsInitialized) {
     element.value.setControlsCollapsed(true)
     controlsInitialized = true
   }
-  if (!rows.length) return
-  const dataset = nicePoolDataset(rows, props.definitions)
+  if (!rows.length) {
+    warning.value = ''
+    return
+  }
+  const dataset = buildDataset(rows)
   element.value.setTheme(props.theme)
   element.value.setShowPresetEditing(false)
-  element.value.setData(dataset)
-  const presets = buildPresets(dataset)
-  element.value.setNicePoolPresets(presets)
-  if (presets[0]) element.value.applyNicePoolPreset(presets[0].name)
+  try {
+    element.value.setData(dataset)
+    if (props.nicePoolState || props.nicePoolPresets?.length) {
+      const packagedPresets = props.nicePoolPresets?.length
+        ? plainJson(props.nicePoolPresets)
+        : []
+      if (packagedPresets.length) {
+        element.value.setNicePoolPresets(packagedPresets)
+        element.value.applyNicePoolPreset(packagedPresets[0]!.name)
+      } else if (props.nicePoolState) {
+        element.value.setState(plainJson(props.nicePoolState))
+      }
+      warning.value = ''
+      return
+    }
+    const presets = buildPresets(dataset)
+    element.value.setNicePoolPresets(presets)
+    if (presets[0]) element.value.applyNicePoolPreset(presets[0].name)
+  } catch (reason) {
+    warning.value = reason instanceof Error ? reason.message : String(reason)
+  }
 }, { immediate: true })
 watch(() => props.selectedPeakId, (id) => element.value?.setPrimarySelection(id))
 watch(() => props.theme, async (theme) => { await nextTick(); element.value?.setTheme(theme) })
 function selection(event: Event): void { const id = (event as CustomEvent<{ primaryRowId: string | null }>).detail.primaryRowId; if (id) emit('select', id) }
 </script>
-<template><section class="results"><header><h2>Analysis results</h2><span>{{ rows.length }} peaks</span></header><p v-if="warning" class="error" role="alert">{{ warning }}</p><p v-if="!rows.length" class="empty">No detected peaks for this recording.</p><nice-pool v-show="rows.length" ref="element" @nicepool-selection-change="selection" /></section></template>
+<template>
+  <section class="results">
+    <header>
+      <h2>{{ title ?? 'Analysis results' }}</h2>
+      <label v-if="tableOptions?.length" class="table-switch">
+        <span>Table</span>
+        <select
+          :value="selectedTableId ?? tableOptions[0]?.id"
+          aria-label="NicePool table"
+          @change="emit('selectTable', ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="option in tableOptions" :key="option.id" :value="option.id">
+            {{ option.label }}
+          </option>
+        </select>
+      </label>
+      <span>{{ rows.length }} rows</span>
+    </header>
+    <p v-if="warning" class="error" role="alert">{{ warning }}</p>
+    <p v-if="!rows.length" class="empty">No rows for this table.</p>
+    <nice-pool v-show="rows.length" ref="element" @nicepool-selection-change="selection" />
+  </section>
+</template>
+
+<style scoped>
+.table-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+.table-switch select {
+  font: inherit;
+}
+</style>

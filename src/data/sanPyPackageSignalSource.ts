@@ -1,0 +1,75 @@
+/** ``SignalSource`` for one sweep of a package-mirrored NWB recording. */
+
+import type {
+  SignalDescription,
+  SignalRangeRequest,
+  SignalRangeResult,
+  SignalSource,
+} from '@mapmanager/signal-viewer'
+import type { PackageNwbFile } from './sanPyPackageNwb'
+import type { RightAxisSignal } from './sanPyZarrSignalSource'
+
+export class SanPyPackageSignalSource implements SignalSource {
+  readonly #nwb: PackageNwbFile
+  readonly #sweep: number
+  readonly #rightAxisSignal: RightAxisSignal
+
+  constructor(nwb: PackageNwbFile, sweep: number, rightAxisSignal: RightAxisSignal = 'command') {
+    this.#nwb = nwb
+    this.#sweep = sweep
+    this.#rightAxisSignal = rightAxisSignal
+  }
+
+  async describe(): Promise<SignalDescription> {
+    const recording = this.#nwb.recording
+    const hasCommand = recording.sweeps[this.#sweep]?.stimulusName != null
+    const showCommand = this.#rightAxisSignal === 'command' && hasCommand
+    return {
+      id: `${recording.path}:${this.#sweep}:${this.#rightAxisSignal}`,
+      sampleCount: recording.sampleCount,
+      xStart: 0,
+      xStep: 1 / recording.rateHz,
+      xLabel: 'Time',
+      xUnit: 's',
+      yAxes: {
+        left: { label: recording.responseLabel, unit: recording.responseUnit },
+        ...(showCommand
+          ? { right: { label: recording.commandLabel, unit: recording.commandUnit } }
+          : {}),
+      },
+      series: [
+        {
+          id: 'raw',
+          label: recording.responseLabel,
+          yAxis: 'left',
+          style: { color: '#62d9ff', lineWidth: 1.5 },
+        },
+        ...(showCommand
+          ? [{
+              id: 'command',
+              label: recording.commandLabel,
+              yAxis: 'right' as const,
+              style: { color: '#ff9f43', lineWidth: 1.25 },
+            }]
+          : []),
+      ],
+    }
+  }
+
+  async getRange(request: SignalRangeRequest): Promise<SignalRangeResult> {
+    const samples = await this.#nwb.readSweep(this.#sweep)
+    const start = request.startSample
+    const stop = request.stopSample
+    const series = request.seriesIds.map((id) => {
+      if (id === 'raw') {
+        return { id, kind: 'samples' as const, values: samples.response.subarray(start, stop) }
+      }
+      if (id === 'command') {
+        if (!samples.command) throw new Error(`Sweep ${this.#sweep} has no command series`)
+        return { id, kind: 'samples' as const, values: samples.command.subarray(start, stop) }
+      }
+      throw new Error(`Unknown package trace series: ${id}`)
+    })
+    return { startSample: start, stopSample: stop, series }
+  }
+}
