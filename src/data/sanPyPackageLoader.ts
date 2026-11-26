@@ -34,6 +34,23 @@ function rootUrl(value: string | URL): URL {
   return new URL(String(value).replace(/\/?$/, '/'), base)
 }
 
+/**
+ * Encode each path segment so characters like ``#`` are not treated as a URL fragment.
+ *
+ * ``.`` / ``..`` segments are left unchanged for mirrored NWB paths.
+ */
+export function encodeRelativeResourcePath(relativePath: string): string {
+  return relativePath
+    .split('/')
+    .map((segment) => (segment === '' || segment === '.' || segment === '..' ? segment : encodeURIComponent(segment)))
+    .join('/')
+}
+
+/** Resolve a package-relative path against the ``sanpy/`` root with safe encoding. */
+export function packageResourceUrl(root: URL, relativePath: string): URL {
+  return new URL(encodeRelativeResourcePath(relativePath), root)
+}
+
 async function tryLoadJson(
   url: URL,
   resourceFetch: ResourceFetch,
@@ -253,20 +270,20 @@ async function loadPackageTable(
 ): Promise<LoadedSanPyPackageTable> {
   const { root, resourceFetch, signal, label } = options
   const [columns, dataset, nicePoolState, presetsRaw, rows] = await Promise.all([
-    loadJson<unknown>(new URL(paths.columns, root), resourceFetch, signal).then((raw) =>
+    loadJson<unknown>(packageResourceUrl(root, paths.columns), resourceFetch, signal).then((raw) =>
       parseColumnSchema(raw, paths.columns),
     ),
-    loadJson<unknown>(new URL(paths.dataset, root), resourceFetch, signal).then((raw) =>
+    loadJson<unknown>(packageResourceUrl(root, paths.dataset), resourceFetch, signal).then((raw) =>
       parseDatasetConfig(raw, paths.dataset),
     ),
-    loadJson<unknown>(new URL(paths.nicepool_state, root), resourceFetch, signal).then((raw) =>
+    loadJson<unknown>(packageResourceUrl(root, paths.nicepool_state), resourceFetch, signal).then((raw) =>
       parseNicePoolState(raw, paths.nicepool_state),
     ),
     paths.nicepool_presets
-      ? loadJson<unknown>(new URL(paths.nicepool_presets, root), resourceFetch, signal)
+      ? loadJson<unknown>(packageResourceUrl(root, paths.nicepool_presets), resourceFetch, signal)
       : Promise.resolve([]),
     paths.pooled_csv
-      ? loadCsvRows(new URL(paths.pooled_csv, root), resourceFetch, signal)
+      ? loadCsvRows(packageResourceUrl(root, paths.pooled_csv), resourceFetch, signal)
       : Promise.resolve([]),
   ])
   const presets = paths.nicepool_presets
@@ -328,12 +345,12 @@ export async function loadSanPyPackage(
   const { root: resolved, raw } = await resolveSanPyPackageRoot(root, resourceFetch, signal)
   const collection = parseCollection(raw)
   const catalogSchema = await loadJson<unknown>(
-    new URL(collection.catalog_schema, resolved),
+    packageResourceUrl(resolved, collection.catalog_schema),
     resourceFetch,
     signal,
   )
   const catalogColumns = catalogColumnsFromSchema(catalogSchema)
-  const catalogText = await loadText(new URL(collection.catalog_csv, resolved), resourceFetch, signal)
+  const catalogText = await loadText(packageResourceUrl(resolved, collection.catalog_csv), resourceFetch, signal)
   const catalogRows = parseCatalogCsv(catalogText)
 
   const schemaKeys = {
@@ -349,9 +366,21 @@ export async function loadSanPyPackage(
 
   const [experimentalSchema, fileSchema, spikeParamsSchema, allSpikes, fileSummary, traceOverlaysRaw] =
     await Promise.all([
-      loadJson<Record<string, unknown>>(new URL(schemaKeys.experimental_metadata, resolved), resourceFetch, signal),
-      loadJson<Record<string, unknown>>(new URL(schemaKeys.file_metadata, resolved), resourceFetch, signal),
-      loadJson<Record<string, unknown>>(new URL(schemaKeys.ipfx_spike_params, resolved), resourceFetch, signal),
+      loadJson<Record<string, unknown>>(
+        packageResourceUrl(resolved, schemaKeys.experimental_metadata),
+        resourceFetch,
+        signal,
+      ),
+      loadJson<Record<string, unknown>>(
+        packageResourceUrl(resolved, schemaKeys.file_metadata),
+        resourceFetch,
+        signal,
+      ),
+      loadJson<Record<string, unknown>>(
+        packageResourceUrl(resolved, schemaKeys.ipfx_spike_params),
+        resourceFetch,
+        signal,
+      ),
       loadPackageTable(collection.all_spikes, {
         root: resolved,
         resourceFetch,
@@ -364,7 +393,7 @@ export async function loadSanPyPackage(
         signal,
         label: 'file_summary',
       }),
-      loadJson<unknown>(new URL(collection.trace_overlays, resolved), resourceFetch, signal),
+      loadJson<unknown>(packageResourceUrl(resolved, collection.trace_overlays), resourceFetch, signal),
     ])
 
   return {
@@ -394,6 +423,12 @@ export async function loadSanPyPackageFile(
   const rawNwbRelpath = typeof row.raw_nwb_relpath === 'string' && row.raw_nwb_relpath
     ? row.raw_nwb_relpath
     : null
+  const rawNwbUrl = typeof row.raw_nwb_url === 'string' && row.raw_nwb_url
+    ? row.raw_nwb_url
+    : null
+  const assetId = typeof row.asset_id === 'string' && row.asset_id ? row.asset_id : null
+  const neurosiftUrl =
+    typeof row.neurosift_url === 'string' && row.neurosift_url ? row.neurosift_url : null
 
   if (!catalogHasAnalysis(row)) {
     return {
@@ -409,6 +444,9 @@ export async function loadSanPyPackageFile(
       spikeParamsDefinitions: {},
       spikes: [],
       rawNwbRelpath,
+      rawNwbUrl,
+      assetId,
+      neurosiftUrl,
     }
   }
 
@@ -431,11 +469,11 @@ export async function loadSanPyPackageFile(
   )
 
   const [fileSummary, experimentalMetadata, fileMetadata, spikeParams, spikes] = await Promise.all([
-    loadJson<Record<string, unknown>>(new URL(summaryPath, source.root), source.fetch, signal),
-    loadJson<Record<string, unknown>>(new URL(experimentalPath, source.root), source.fetch, signal),
-    loadJson<Record<string, unknown>>(new URL(fileMetaPath, source.root), source.fetch, signal),
-    loadJson<Record<string, unknown>>(new URL(spikeParamsPath, source.root), source.fetch, signal),
-    loadCsvRows(new URL(spikesPath, source.root), source.fetch, signal),
+    loadJson<Record<string, unknown>>(packageResourceUrl(source.root, summaryPath), source.fetch, signal),
+    loadJson<Record<string, unknown>>(packageResourceUrl(source.root, experimentalPath), source.fetch, signal),
+    loadJson<Record<string, unknown>>(packageResourceUrl(source.root, fileMetaPath), source.fetch, signal),
+    loadJson<Record<string, unknown>>(packageResourceUrl(source.root, spikeParamsPath), source.fetch, signal),
+    loadCsvRows(packageResourceUrl(source.root, spikesPath), source.fetch, signal),
   ])
 
   return {
@@ -451,6 +489,9 @@ export async function loadSanPyPackageFile(
     spikeParamsDefinitions: metadataDefinitionsFromJsonSchema(source.schemas.ipfx_spike_params),
     spikes,
     rawNwbRelpath,
+    rawNwbUrl,
+    assetId,
+    neurosiftUrl,
   }
 }
 

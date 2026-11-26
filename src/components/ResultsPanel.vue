@@ -37,6 +37,9 @@ const emit = defineEmits<{ select: [id: string]; selectTable: [id: string] }>()
 const element = ref<NicePoolElement | null>(null)
 const warning = ref('')
 let controlsInitialized = false
+/** Full re-init only when this changes (table switch), not on file/peak churn. */
+let installedTableKey: string | null = null
+let installedRows: NicePoolRow[] | null = null
 const presetSpecifications: readonly { name: string; plots: readonly Partial<PlotState>[] }[] = [
   {
     name: 'FI Plots',
@@ -53,6 +56,18 @@ const presetSpecifications: readonly { name: string; plots: readonly Partial<Plo
     ],
   },
 ]
+
+function isPackageTable(): boolean {
+  return Boolean(props.columnSchema?.length && props.datasetConfig)
+}
+
+/** Identity of the NicePool table contract (not per-file / per-peak). */
+function tableContractKey(): string {
+  if (isPackageTable()) {
+    return `package:${props.selectedTableId ?? 'default'}:${props.datasetConfig!.rowIdColumn}`
+  }
+  return 'zarr'
+}
 
 function buildPresets(dataset: DatasetInput): NicePoolPreset[] {
   const columns = new Set(dataset.rows.flatMap((row) => Object.keys(row)))
@@ -96,43 +111,80 @@ function plainJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-watch(() => [props.rows, props.definitions, props.columnSchema, props.datasetConfig, props.nicePoolState, props.nicePoolPresets] as const, async ([rows]) => {
-  await nextTick()
+function installPresetsAndDefault(dataset: DatasetInput): void {
   if (!element.value) return
-  if (!controlsInitialized) {
-    element.value.setControlsCollapsed(true)
-    controlsInitialized = true
-  }
-  if (!rows.length) {
+  if (props.nicePoolState || props.nicePoolPresets?.length) {
+    const packagedPresets = props.nicePoolPresets?.length
+      ? plainJson(props.nicePoolPresets)
+      : []
+    if (packagedPresets.length) {
+      element.value.setNicePoolPresets(packagedPresets)
+      element.value.applyNicePoolPreset(packagedPresets[0]!.name)
+    } else if (props.nicePoolState) {
+      element.value.setState(plainJson(props.nicePoolState))
+    }
     warning.value = ''
     return
   }
-  const dataset = buildDataset(rows)
-  element.value.setTheme(props.theme)
-  element.value.setShowPresetEditing(false)
-  try {
-    element.value.setData(dataset)
-    if (props.nicePoolState || props.nicePoolPresets?.length) {
-      const packagedPresets = props.nicePoolPresets?.length
-        ? plainJson(props.nicePoolPresets)
-        : []
-      if (packagedPresets.length) {
-        element.value.setNicePoolPresets(packagedPresets)
-        element.value.applyNicePoolPreset(packagedPresets[0]!.name)
-      } else if (props.nicePoolState) {
-        element.value.setState(plainJson(props.nicePoolState))
-      }
+  const presets = buildPresets(dataset)
+  element.value.setNicePoolPresets(presets)
+  if (presets[0]) element.value.applyNicePoolPreset(presets[0].name)
+}
+
+watch(
+  () =>
+    [
+      props.rows,
+      props.definitions,
+      props.columnSchema,
+      props.datasetConfig,
+      props.nicePoolState,
+      props.nicePoolPresets,
+      props.selectedTableId,
+    ] as const,
+  async ([rows]) => {
+    await nextTick()
+    if (!element.value) return
+    if (!controlsInitialized) {
+      element.value.setControlsCollapsed(true)
+      controlsInitialized = true
+    }
+    if (!rows.length) {
       warning.value = ''
+      installedTableKey = null
+      installedRows = null
       return
     }
-    const presets = buildPresets(dataset)
-    element.value.setNicePoolPresets(presets)
-    if (presets[0]) element.value.applyNicePoolPreset(presets[0].name)
-  } catch (reason) {
-    warning.value = reason instanceof Error ? reason.message : String(reason)
-  }
-}, { immediate: true })
-watch(() => props.selectedPeakId, (id) => element.value?.setPrimarySelection(id))
+    const dataset = buildDataset(rows)
+    element.value.setTheme(props.theme)
+    element.value.setShowPresetEditing(false)
+    const key = tableContractKey()
+    const tableChanged = key !== installedTableKey
+    try {
+      if (tableChanged || installedTableKey === null) {
+        element.value.setData(dataset)
+        installPresetsAndDefault(dataset)
+        installedTableKey = key
+        installedRows = rows
+        return
+      }
+      // Same table: refresh rows without resetting the active preset (e.g. Zarr recording switch).
+      if (rows !== installedRows) {
+        element.value.replaceData(dataset)
+        installedRows = rows
+      }
+    } catch (reason) {
+      warning.value = reason instanceof Error ? reason.message : String(reason)
+    }
+  },
+  { immediate: true },
+)
+// Package pooled rowIds are ``{stem}:{spikeNumber}``; main-viewer peak ids are bare spike
+// numbers. Echoing them clears NicePool selection — leave package selection alone.
+watch(() => props.selectedPeakId, (id) => {
+  if (isPackageTable()) return
+  element.value?.setPrimarySelection(id)
+})
 watch(() => props.theme, async (theme) => { await nextTick(); element.value?.setTheme(theme) })
 function selection(event: Event): void { const id = (event as CustomEvent<{ primaryRowId: string | null }>).detail.primaryRowId; if (id) emit('select', id) }
 </script>

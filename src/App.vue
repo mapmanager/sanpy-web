@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { BookOpen, Moon, Sun } from '@lucide/vue'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
-import { SignalViewerWidget, type SignalOverlays, type SignalSource, type SignalSourceInstallOptions, type SignalViewport } from '@mapmanager/signal-viewer'
+import {
+  SignalViewerWidget,
+  type InMemorySignalSourceOptions,
+  type SignalOverlays,
+  type SignalSource,
+  type SignalSourceInstallOptions,
+  type SignalTrace,
+  type SignalTraceUpdate,
+  type SignalViewport,
+} from '@mapmanager/signal-viewer'
 import type { NicePoolRow } from '@mapmanager/nicepool'
 import CollectionTable from './components/CollectionTable.vue'
 import PackageCatalogTable from './components/PackageCatalogTable.vue'
@@ -11,7 +20,8 @@ import JsonValuesPanel from './components/JsonValuesPanel.vue'
 import ResizableSection from './components/ResizableSection.vue'
 import ResultsPanel from './components/ResultsPanel.vue'
 import { SanPyDerivativeSignalSource, SanPyZarrSignalSource, type RightAxisSignal } from './data/sanPyZarrSignalSource'
-import { PackageNwbFile, resolvePackageNwbUrl } from './data/sanPyPackageNwb'
+import { abortError, isAbortError, throwIfAborted } from './data/abortError'
+import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
@@ -21,6 +31,10 @@ import {
   catalogHasAnalysis,
   loadSanPyPackageFile,
 } from './data/sanPyPackageLoader'
+import {
+  resolvePackageNicePoolSelection,
+  type PackageSelectionIntent,
+} from './data/sanPyPackageSelection'
 import {
   loadAnalysisResultDefinitions,
   loadDetectionParameterDefinitions,
@@ -47,14 +61,22 @@ import { createViewportMirror } from './viewportLink'
 
 interface ViewerApi {
   setSource(source: SignalSource, options?: SignalSourceInstallOptions): Promise<void>
+  setTraces(traces: readonly SignalTrace[], options?: InMemorySignalSourceOptions): Promise<void>
+  addTrace(trace: SignalTrace): Promise<void>
+  updateTrace(id: string, update: SignalTraceUpdate): Promise<void>
   resize(): void
   setOverlays(value: SignalOverlays): void
   setTheme(theme: 'dark' | 'light'): void
   setLegendVisible(visible: boolean): void
+  setHoverVisible(visible: boolean): void
+  setGridVisible(axis: 'x' | 'y', visible: boolean): void
   setAxisRange(axis: 'right', range: 'auto'): void
   setViewport(viewport: SignalViewport): Promise<void>
   getViewport(): SignalViewport | null
 }
+
+const SELECTED_SWEEP_COLOR = '#62d9ff'
+const OTHER_SWEEP_COLOR = 'rgba(98, 217, 255, 0.28)'
 
 const url = ref(new URLSearchParams(location.search).get('collection') ?? '')
 const samples = ref<SanPySample[]>([])
@@ -63,6 +85,8 @@ const source = ref<LoadedSanPyCollection | null>(null)
 const packageSource = ref<LoadedSanPyPackage | null>(null)
 const packageFile = ref<LoadedSanPyPackageFile | null>(null)
 const packageNwb = shallowRef<PackageNwbFile | null>(null)
+/** Set only after a finished open attempt fails; never during in-flight load. */
+const packageNwbError = ref<string | null>(null)
 type PackageNicePoolTableId = 'all_spikes' | 'file_summary'
 const packageNicePoolTableId = ref<PackageNicePoolTableId>('all_spikes')
 const packageNicePoolTableOptions = [
@@ -72,6 +96,8 @@ const packageNicePoolTableOptions = [
 const recording = ref<SanPyRecording | null>(null)
 const selectedId = ref<string | null>(null)
 const selectedStem = ref<string | null>(null)
+/** Stems whose NWB finished loading in the current package session (catalog L column). */
+const loadedPackageStems = ref<ReadonlySet<string>>(new Set())
 const sweep = ref(0)
 const channel = ref(0)
 const recordingPath = ref<string | null>(null)
@@ -79,6 +105,8 @@ const peaks = ref<AnalysisRow[]>([])
 const overlayDefinitions = ref<TraceOverlayDefinition[]>([])
 const selectedPeakId = ref<string | null>(null)
 const loading = ref(false)
+/** Footer detail while ``loading`` (e.g. ``Loading CG211_001…``). */
+const loadingDetail = ref<string | null>(null)
 const error = ref<string | null>(null)
 const darkTheme = ref(true)
 const theme = computed<'dark' | 'light'>(() => (darkTheme.value ? 'dark' : 'light'))
@@ -104,7 +132,11 @@ const detectionParameters = ref<Record<string, unknown>>({})
 const detectionParameterDefinitions = ref<MetadataDefinitions>({})
 const analysisResultDefinitions = ref<AnalysisResultDefinitions>({})
 const rightAxisSignal = ref<RightAxisSignal>('command')
+/** Package NWB: overlay every response sweep (no command / right axis). */
+const showAllSweeps = ref(false)
 let recordingLoadController: AbortController | null = null
+/** Cancels in-flight plot installs (sweep scrub / All Sweeps / file swap). */
+let viewerLoadController: AbortController | null = null
 let performGeneration = 0
 const mirrorViewport = createViewportMirror()
 const collectionOpen = computed(() => Boolean(source.value || packageSource.value))
@@ -158,12 +190,156 @@ const sweepNumber = computed({
   },
 })
 
+function packageFileLabel(): string {
+  const row = packageFile.value
+  if (row?.fileName) return row.fileName
+  if (selectedStem.value) return selectedStem.value
+  return 'file'
+}
+
+function setLoadingDetail(detail: string | null): void {
+  loadingDetail.value = detail
+}
+
 async function selectSweep(value: number): Promise<void> {
   sweepNumber.value = value
-  await updateViewer(true)
+  if (packageNwb.value && showAllSweeps.value) {
+    setLoadingDetail(`Loading ${packageFileLabel()} sweep ${value}…`)
+    loading.value = true
+    try {
+      await highlightAllSweepsSelection()
+    } finally {
+      loading.value = false
+      setLoadingDetail(null)
+    }
+    return
+  }
+  setLoadingDetail(`Loading ${packageFileLabel()} sweep ${value}…`)
+  loading.value = true
+  try {
+    await reloadPackageOrZarrViewer(true)
+  } finally {
+    loading.value = false
+    setLoadingDetail(null)
+  }
+}
+
+async function toggleAllSweeps(event: Event): Promise<void> {
+  showAllSweeps.value = (event.target as HTMLInputElement).checked
+  if (!packageNwb.value) return
+  if (showAllSweeps.value) rightAxisSignal.value = 'none'
+  setLoadingDetail(
+    showAllSweeps.value
+      ? `Loading ${packageFileLabel()} all sweeps…`
+      : `Loading ${packageFileLabel()}…`,
+  )
+  loading.value = true
+  try {
+    await reloadPackageOrZarrViewer(false)
+  } finally {
+    loading.value = false
+    setLoadingDetail(null)
+  }
+}
+
+/**
+ * Single-flight viewer reload: abort the previous plot install before starting.
+ *
+ * @param preserveViewport - Keep X viewport when true
+ */
+async function reloadPackageOrZarrViewer(preserveViewport: boolean): Promise<void> {
+  viewerLoadController?.abort()
+  const controller = new AbortController()
+  viewerLoadController = controller
+  try {
+    if (packageNwb.value && showAllSweeps.value) {
+      await loadAllSweepsPlot(controller.signal)
+      return
+    }
+    await updateViewer(preserveViewport, controller.signal)
+  } catch (reason) {
+    if (!isAbortError(reason)) throw reason
+  } finally {
+    if (viewerLoadController === controller) viewerLoadController = null
+  }
+}
+
+function sweepTraceStyle(sweepIndex: number): { color: string; lineWidth: number } {
+  const selected = sweepIndex === sweep.value
+  return {
+    color: selected ? SELECTED_SWEEP_COLOR : OTHER_SWEEP_COLOR,
+    lineWidth: selected ? 1.75 : 1,
+  }
+}
+
+/**
+ * Load every response sweep into ``setTraces`` (progressive addTrace).
+ *
+ * @param signal - Abort when the user scrubs, toggles, or changes file
+ */
+async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
+  const nwb = packageNwb.value
+  const widget = viewer.value
+  if (!nwb || !widget) return
+  throwIfAborted(signal)
+  const recording = nwb.recording
+  const count = recording.sweeps.length
+  if (!count) return
+
+  const first = await nwb.readSweep(0, signal)
+  throwIfAborted(signal)
+  const base: SignalTrace = {
+    id: 'sweep-0',
+    label: `Sweep 1`,
+    values: first.response,
+    xStart: 0,
+    xStep: 1 / recording.rateHz,
+    yAxis: 'left',
+    style: sweepTraceStyle(0),
+  }
+  const options: InMemorySignalSourceOptions = {
+    id: `${recording.path}:all-sweeps`,
+    xLabel: 'Time',
+    xUnit: 's',
+    yAxes: {
+      left: { label: recording.responseLabel, unit: recording.responseUnit },
+    },
+  }
+  await widget.setTraces([base], options)
+  widget.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: defaultOverlayPointId(selectedPeakId.value) })
+  widget.resize()
+
+  for (let index = 1; index < count; index += 1) {
+    throwIfAborted(signal)
+    const samples = await nwb.readSweep(index, signal)
+    throwIfAborted(signal)
+    await widget.addTrace({
+      id: `sweep-${index}`,
+      label: `Sweep ${index + 1}`,
+      values: samples.response,
+      xStart: 0,
+      xStep: 1 / recording.rateHz,
+      yAxis: 'left',
+      style: sweepTraceStyle(index),
+    })
+  }
+}
+
+/** Restyle All Sweeps traces so the selected sweep stands out (no reload). */
+async function highlightAllSweepsSelection(): Promise<void> {
+  const nwb = packageNwb.value
+  const widget = viewer.value
+  if (!nwb || !widget) return
+  const updates = nwb.recording.sweeps.map((_, index) =>
+    widget.updateTrace(`sweep-${index}`, { style: sweepTraceStyle(index) }),
+  )
+  await Promise.all(updates)
+  widget.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: defaultOverlayPointId(selectedPeakId.value) })
 }
 
 function closePackageNwb(): void {
+  viewerLoadController?.abort()
+  viewerLoadController = null
   packageNwb.value?.close()
   packageNwb.value = null
 }
@@ -174,6 +350,7 @@ function clearDetailState(): void {
   recording.value = null
   recordingPath.value = null
   packageFile.value = null
+  packageNwbError.value = null
   closePackageNwb()
   peaks.value = []
   overlayDefinitions.value = []
@@ -202,10 +379,17 @@ async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
   recordingPath.value = null
   packageSource.value = next
   packageNicePoolTableId.value = 'all_spikes'
+  loadedPackageStems.value = new Set()
   clearDetailState()
   const firstAnalyzed = next.catalogRows.find((row) => catalogHasAnalysis(row))
   const stem = typeof firstAnalyzed?.stem === 'string' ? firstAnalyzed.stem : null
   if (stem) await selectPackageFile(stem)
+}
+
+function markPackageStemLoaded(stem: string): void {
+  const next = new Set(loadedPackageStems.value)
+  next.add(stem)
+  loadedPackageStems.value = next
 }
 
 function selectPackageNicePoolTable(id: string): void {
@@ -311,36 +495,118 @@ async function selectRecording(id: string): Promise<void> {
     detectionParameterDefinitions.value = nextDetectionDefinitions
     analysisResultDefinitions.value = nextDefinitions
     overlayDefinitions.value = nextOverlays.overlays
-    await updateViewer()
+    await reloadPackageOrZarrViewer(false)
   })
   if (recordingLoadController === controller) recordingLoadController = null
 }
 
-async function selectPackageFile(stem: string): Promise<void> {
+function packageFocusFromIntent(
+  intent: PackageSelectionIntent,
+  sweepCount: number,
+): { sweepIndex: number; spikeNumber: string | null } {
+  if (
+    intent.spikeNumber !== null
+    && intent.sweepIndex !== null
+    && intent.sweepIndex < sweepCount
+  ) {
+    return { sweepIndex: intent.sweepIndex, spikeNumber: intent.spikeNumber }
+  }
+  return { sweepIndex: 0, spikeNumber: null }
+}
+
+/** Apply NicePool package selection: file (+ optional sweep/spike) in one viewer update. */
+async function applyPackageSelection(intent: PackageSelectionIntent): Promise<void> {
+  if (selectedStem.value === intent.stem && packageFile.value) {
+    if (intent.sweepIndex === null && intent.spikeNumber === null) return
+    const focus = packageFocusFromIntent(intent, packageSweepCount.value)
+    const sweepChanged = focus.sweepIndex !== sweep.value
+    sweep.value = focus.sweepIndex
+    selectedPeakId.value = focus.spikeNumber
+    if (packageNwb.value && showAllSweeps.value) {
+      await highlightAllSweepsSelection()
+      return
+    }
+    if (sweepChanged || !viewer.value) await reloadPackageOrZarrViewer(true)
+    else {
+      viewer.value.setOverlays({
+        scatterSeries: scatterSeries(),
+        selectedPointId: defaultOverlayPointId(selectedPeakId.value),
+      })
+    }
+    return
+  }
+  await selectPackageFile(intent.stem, intent)
+}
+
+async function onPackageNicePoolSelect(primaryRowId: string): Promise<void> {
+  if (!packageSource.value || !activePackageTable.value) return
+  const intent = resolvePackageNicePoolSelection({
+    tableId: packageNicePoolTableId.value,
+    primaryRowId,
+    rows: activePackageTable.value.rows,
+  })
+  if (!intent) return
+  await applyPackageSelection(intent)
+}
+
+function onResultsSelect(id: string): void {
+  if (packageSource.value) {
+    void onPackageNicePoolSelect(id)
+    return
+  }
+  selectPeak(id)
+}
+
+async function selectPackageFile(stem: string, focus: PackageSelectionIntent | null = null): Promise<void> {
   const collection = packageSource.value
   if (!collection) return
   recordingLoadController?.abort()
+  viewerLoadController?.abort()
   const controller = new AbortController()
   recordingLoadController = controller
+  selectedStem.value = stem
+  packageNwbError.value = null
+  const row = collection.catalogRows.find((item) => item.stem === stem)
+  const label = typeof row?.file === 'string' && row.file ? row.file : stem
   await perform(async () => {
-    const row = collection.catalogRows.find((item) => item.stem === stem)
+    setLoadingDetail(`Loading ${label}…`)
     if (!row) throw new Error(`Unknown catalog stem ${stem}`)
     const next = await loadSanPyPackageFile(collection, row, controller.signal)
-    if (controller.signal.aborted) return
-    closePackageNwb()
+    throwIfAborted(controller.signal)
+    setLoadingDetail(`Loading ${label}…`)
     let nextNwb: PackageNwbFile | null = null
-    if (next.rawNwbRelpath) {
-      const nwbUrl = resolvePackageNwbUrl(collection.root, next.rawNwbRelpath)
-      nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal)
+    const nwbUrl = resolvePackageNwbSource(collection.root, {
+      rawNwbUrl: next.rawNwbUrl,
+      rawNwbRelpath: next.rawNwbRelpath,
+    })
+    if (nwbUrl) {
+      setLoadingDetail(`Loading ${label} NWB…`)
+      try {
+        nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal, {
+          assetId: next.assetId,
+        })
+      } catch (error) {
+        if (isAbortError(error) || controller.signal.aborted) throw abortError()
+        throw error
+      }
       if (controller.signal.aborted) {
         nextNwb.close()
-        return
+        throw abortError()
       }
     }
+    throwIfAborted(controller.signal)
+    if (selectedStem.value !== stem) {
+      nextNwb?.close()
+      throw abortError()
+    }
+    const resolvedFocus = packageFocusFromIntent(
+      focus ?? { stem, sweepIndex: null, spikeNumber: null },
+      nextNwb?.recording.sweeps.length ?? 0,
+    )
+    const previousNwb = packageNwb.value
     packageFile.value = next
     packageNwb.value = nextNwb
-    selectedStem.value = stem
-    selectedPeakId.value = null
+    if (previousNwb && previousNwb !== nextNwb) previousNwb.close()
     peaks.value = next.spikes
     experimentalMetadata.value = next.experimentalMetadata
     experimentalMetadataDefinitions.value = next.experimentalMetadataDefinitions
@@ -348,12 +614,20 @@ async function selectPackageFile(stem: string): Promise<void> {
     fileMetadataDefinitions.value = next.fileMetadataDefinitions
     detectionParameters.value = next.spikeParams
     detectionParameterDefinitions.value = next.spikeParamsDefinitions
-    analysisResultDefinitions.value = {}
     overlayDefinitions.value = collection.traceOverlays
-    sweep.value = 0
+    sweep.value = resolvedFocus.sweepIndex
+    selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
-    rightAxisSignal.value = 'command'
-    await updateViewer()
+    rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
+    if (!nextNwb && (next.rawNwbUrl || next.rawNwbRelpath)) {
+      packageNwbError.value = 'Could not open NWB for waveforms.'
+    }
+    throwIfAborted(controller.signal)
+    if (selectedStem.value !== stem) throw abortError()
+    setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
+    await reloadPackageOrZarrViewer(false)
+    throwIfAborted(controller.signal)
+    if (nextNwb && selectedStem.value === stem) markPackageStemLoaded(stem)
   })
   if (recordingLoadController === controller) recordingLoadController = null
 }
@@ -390,9 +664,11 @@ async function setPrimaryViewerSource(widget: ViewerApi, preserveViewport: boole
   await setViewerSource(widget, traceSource, overlayOptions)
 }
 
-async function updateViewer(preserveViewport = false): Promise<void> {
+async function updateViewer(preserveViewport = false, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal)
   if (!packageNwb.value && (!source.value || !recording.value || !recordingPath.value)) return
   await nextTick()
+  throwIfAborted(signal)
   const widget = viewer.value
   if (!widget) return
   const previousViewport = preserveViewport ? widget.getViewport() : null
@@ -401,6 +677,7 @@ async function updateViewer(preserveViewport = false): Promise<void> {
   }
   if (packageNwb.value) {
     await setPrimaryViewerSource(widget, preserveViewport)
+    throwIfAborted(signal)
     return
   }
   const selection = { sweep: sweep.value, channel: channel.value }
@@ -438,15 +715,16 @@ function selectPeak(id: string | null): void {
 }
 
 function configureViewer(widget: ViewerApi | null): void {
-  if (widget) {
-    widget.setTheme(theme.value)
-    widget.setLegendVisible(false)
-  }
+  if (!widget) return
+  widget.setTheme(theme.value)
+  widget.setLegendVisible(false)
+  widget.setHoverVisible(false)
+  widget.setGridVisible('x', false)
 }
 
 watch(viewer, async (widget) => {
   configureViewer(widget)
-  if (widget && packageNwb.value) await updateViewer()
+  if (widget && packageNwb.value) await reloadPackageOrZarrViewer(false)
 })
 watch(derivativeViewer, configureViewer)
 watch(theme, async (value) => {
@@ -521,11 +799,12 @@ function nicePoolKeyDown(event: KeyboardEvent): void {
   if (nicePoolWidth.value < NICEPOOL_CLOSE_WIDTH) finishNicePoolResize()
 }
 async function changeRightAxis(event: Event): Promise<void> {
+  if (showAllSweeps.value && packageNwb.value) return
   rightAxisSignal.value = (event.target as HTMLSelectElement).value as RightAxisSignal
   const widget = viewer.value
   if (!widget) return
   if (!packageNwb.value && (!source.value || !recording.value || !recordingPath.value)) return
-  await setPrimaryViewerSource(widget, true)
+  await reloadPackageOrZarrViewer(true)
   if (rightAxisSignal.value !== 'none') widget.setAxisRange('right', 'auto')
 }
 async function perform(action: () => Promise<void>): Promise<void> {
@@ -535,18 +814,21 @@ async function perform(action: () => Promise<void>): Promise<void> {
   try {
     await action()
   } catch (reason) {
-    if (generation === performGeneration && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+    if (generation === performGeneration && !isAbortError(reason)) {
       error.value = reason instanceof Error ? reason.message : String(reason)
     }
   } finally {
-    if (generation === performGeneration) loading.value = false
+    if (generation === performGeneration) {
+      loading.value = false
+      loadingDetail.value = null
+    }
   }
 }
 const footerStatus = computed(() =>
   error.value
     ? `Error: ${error.value}`
     : loading.value
-      ? 'Loading…'
+      ? (loadingDetail.value ?? 'Loading…')
       : collectionOpen.value
         ? 'Ready'
         : 'No collection open',
@@ -750,20 +1032,14 @@ void initialize()
               :rows="packageSource.catalogRows"
               :columns="packageSource.catalogColumns"
               :selected-stem="selectedStem"
+              :loaded-stems="loadedPackageStems"
               @select="selectPackageFile"
             />
           </section>
         </ResizableSection>
         <section v-if="packageFile" class="recording">
-          <header class="recording-header">
-            <div>
-              <h2>{{ packageFile.fileName }}</h2>
-              <p class="package-meta">
-                {{ packageSource.collection.producer.name }} · format
-                {{ packageSource.collection.format }} v{{ packageSource.collection.version }}
-              </p>
-            </div>
-            <div v-if="packageNwb" class="sweep-control">
+          <header v-if="packageNwb" class="recording-header">
+            <div class="sweep-control">
               <span>Sweep</span>
               <button
                 type="button"
@@ -794,6 +1070,14 @@ void initialize()
               >
                 &gt;
               </button>
+              <label class="all-sweeps-toggle">
+                <input
+                  type="checkbox"
+                  :checked="showAllSweeps"
+                  @change="toggleAllSweeps"
+                />
+                All Sweeps
+              </label>
             </div>
           </header>
           <p v-if="!packageFile.hasAnalysis" class="empty">No ipfx analysis for this mirrored file.</p>
@@ -810,18 +1094,26 @@ void initialize()
                     <legend>Right axis</legend>
                     <label>
                       <span class="option-label">Signal</span>
-                      <select :value="rightAxisSignal" @change="changeRightAxis">
+                      <select
+                        :value="rightAxisSignal"
+                        :disabled="showAllSweeps"
+                        @change="changeRightAxis"
+                      >
                         <option v-for="choice in rightAxisChoices" :key="choice.value" :value="choice.value">
                           {{ choice.label }}
                         </option>
                       </select>
                     </label>
+                    <p v-if="showAllSweeps" class="option-label">Hidden while All Sweeps is on.</p>
                   </fieldset>
                 </template>
               </SignalViewerWidget>
             </ResizableSection>
           </template>
-          <p v-else-if="packageFile.rawNwbRelpath" class="empty">Could not open mirrored NWB for waveforms.</p>
+          <p v-else-if="packageNwbError" class="empty">{{ packageNwbError }}</p>
+          <p v-if="packageFile.neurosiftUrl" class="empty">
+            <a :href="packageFile.neurosiftUrl" target="_blank" rel="noopener noreferrer">Open in Neurosift</a>
+          </p>
         </section>
       </template>
       <section v-else class="welcome">
@@ -864,12 +1156,12 @@ void initialize()
       :nice-pool-presets="activePackageTable?.presets"
       :table-options="packageSource ? packageNicePoolTableOptions : null"
       :selected-table-id="packageSource ? packageNicePoolTableId : null"
-      @select="selectPeak"
+      @select="onResultsSelect"
       @select-table="selectPackageNicePoolTable"
     />
     <footer class="app-footer">
       <span>{{ panelRecordingName === 'Recording' && !detailOpen ? 'No recording' : panelRecordingName }}</span>
-      <span>Sweep {{ recording ? sweepNumber : '—' }}</span>
+      <span>Sweep {{ recording || packageNwb ? sweepNumber : '—' }}</span>
       <span>Channel {{ recording ? channel + 1 : '—' }}</span>
       <span>Peaks {{ peaks.length }}</span>
       <span class="app-footer__status" :class="{ error: error }">{{ footerStatus }}</span>
@@ -878,11 +1170,6 @@ void initialize()
 </template>
 
 <style scoped>
-.package-meta {
-  margin: 0.25rem 0 0;
-  opacity: 0.75;
-  font-size: 0.85rem;
-}
 :deep(tr.disabled) {
   opacity: 0.55;
   cursor: default;

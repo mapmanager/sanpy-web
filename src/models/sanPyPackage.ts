@@ -103,6 +103,12 @@ export interface LoadedSanPyPackageFile {
   fileMetadataDefinitions: MetadataDefinitions
   spikeParamsDefinitions: MetadataDefinitions
   spikes: Record<string, unknown>[]
-  /** Catalog path to the mirrored NWB (may include ``..``). */
+  /** Catalog path to a package-relative NWB (may include ``..``). */
   rawNwbRelpath: string | null
+  /** Absolute remote (or hosted) NWB URL when present (Mode 1). */
+  rawNwbUrl: string | null
+  /** DANDI asset UUID when present (cache key / Neurosift). */
+  assetId: string | null
+  /** Optional Neurosift deep-link from the catalog. */
+  neurosiftUrl: string | null
 }

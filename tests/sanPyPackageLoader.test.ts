@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   catalogColumnsFromSchema,
   catalogHasAnalysis,
+  encodeRelativeResourcePath,
   loadSanPyPackage,
   loadSanPyPackageFile,
+  packageResourceUrl,
   parseCatalogCsv,
 } from '../src/data/sanPyPackageLoader'
 import { openSanPyRoot } from '../src/data/collectionEntry'
@@ -164,6 +166,20 @@ function fetchFromMap(base = 'https://example.test/sanpy/'): typeof globalThis.f
   }
 }
 
+describe('packageResourceUrl', () => {
+  it('encodes # so file paths are not truncated as fragments', () => {
+    expect(encodeRelativeResourcePath('files/sub-M#19/file_summary.json')).toBe(
+      'files/sub-M%2319/file_summary.json',
+    )
+    const url = packageResourceUrl(
+      new URL('https://local.sanpy/dataset/sanpy/'),
+      'files/sub-M#19-29511_x/file_summary.json',
+    )
+    expect(url.pathname).toBe('/dataset/sanpy/files/sub-M%2319-29511_x/file_summary.json')
+    expect(url.hash).toBe('')
+  })
+})
+
 describe('catalog helpers', () => {
   it('reads x_table roles from catalog schema', () => {
     expect(catalogColumnsFromSchema(catalogSchema).map((column) => [column.name, column.role])).toEqual([
@@ -207,6 +223,9 @@ describe('loadSanPyPackage', () => {
     expect(file.hasAnalysis).toBe(true)
     expect(file.spikes).toHaveLength(2)
     expect(file.rawNwbRelpath).toBe('../sub-one/one.nwb')
+    expect(file.rawNwbUrl).toBeNull()
+    expect(file.assetId).toBeNull()
+    expect(file.neurosiftUrl).toBeNull()
     expect(file.experimentalMetadataDefinitions.animal_id?.display_name).toBe('Animal ID')
     expect(file.spikeParamsDefinitions.dv_cutoff?.display_name).toBe('dV cutoff')
   })

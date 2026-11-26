@@ -6,6 +6,7 @@ import type {
   SignalRangeResult,
   SignalSource,
 } from '@mapmanager/signal-viewer'
+import { abortError, throwIfAborted } from './abortError'
 import type { PackageNwbFile } from './sanPyPackageNwb'
 import type { RightAxisSignal } from './sanPyZarrSignalSource'
 
@@ -20,7 +21,9 @@ export class SanPyPackageSignalSource implements SignalSource {
     this.#rightAxisSignal = rightAxisSignal
   }
 
-  async describe(): Promise<SignalDescription> {
+  async describe(signal?: AbortSignal): Promise<SignalDescription> {
+    throwIfAborted(signal)
+    if (this.#nwb.isClosed) throw abortError('Package NWB was closed.')
     const recording = this.#nwb.recording
     const hasCommand = recording.sweeps[this.#sweep]?.stimulusName != null
     const showCommand = this.#rightAxisSignal === 'command' && hasCommand
@@ -57,7 +60,10 @@ export class SanPyPackageSignalSource implements SignalSource {
   }
 
   async getRange(request: SignalRangeRequest): Promise<SignalRangeResult> {
-    const samples = await this.#nwb.readSweep(this.#sweep)
+    throwIfAborted(request.signal)
+    if (this.#nwb.isClosed) throw abortError('Package NWB was closed.')
+    const samples = await this.#nwb.readSweep(this.#sweep, request.signal)
+    throwIfAborted(request.signal)
     const start = request.startSample
     const stop = request.stopSample
     const series = request.seriesIds.map((id) => {
