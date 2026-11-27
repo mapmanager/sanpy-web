@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { resolvePackageNicePoolSelection } from '../src/data/sanPyPackageSelection'
+import {
+  aggregateStemRowId,
+  nicePoolSelectionFromMainGui,
+  resolvePackageNicePoolSelection,
+} from '../src/data/sanPyPackageSelection'
 
 describe('resolvePackageNicePoolSelection', () => {
   const spikeRows = [
@@ -56,5 +60,72 @@ describe('resolvePackageNicePoolSelection', () => {
         rows: spikeRows,
       }),
     ).toBeNull()
+  })
+})
+
+describe('nicePoolSelectionFromMainGui', () => {
+  const spikeRows = [
+    { rowId: 'recA:0', stem: 'recA', spikeNumber: 0, sweep_id: 1 },
+    { rowId: 'recA:1', stem: 'recA', spikeNumber: 1, sweep_id: 1 },
+    { rowId: 'recA:2', stem: 'recA', spikeNumber: 2, sweep_id: 2 },
+    { rowId: 'recB:0', stem: 'recB', spikeNumber: 0, sweep_id: 0 },
+  ]
+
+  it('selects aggregate stem id plus source rows for a file', () => {
+    const aggregateId = aggregateStemRowId('recA')
+    expect(
+      nicePoolSelectionFromMainGui({
+        tableId: 'all_spikes',
+        rows: spikeRows,
+        stem: 'recA',
+        mode: 'file',
+      }),
+    ).toEqual({
+      primaryRowId: aggregateId,
+      selectedRowIds: [aggregateId, 'recA:0', 'recA:1', 'recA:2'],
+    })
+  })
+
+  it('selects aggregate plus spike rows for one sweep', () => {
+    const aggregateId = aggregateStemRowId('recA')
+    expect(
+      nicePoolSelectionFromMainGui({
+        tableId: 'all_spikes',
+        rows: spikeRows,
+        stem: 'recA',
+        mode: 'sweep',
+        sweepIndex: 1,
+      }),
+    ).toEqual({
+      primaryRowId: 'recA:0',
+      selectedRowIds: [aggregateId, 'recA:0', 'recA:1'],
+    })
+  })
+
+  it('selects aggregate plus one spike row', () => {
+    const aggregateId = aggregateStemRowId('recA')
+    expect(
+      nicePoolSelectionFromMainGui({
+        tableId: 'all_spikes',
+        rows: spikeRows,
+        stem: 'recA',
+        mode: 'spike',
+        spikeNumber: '2',
+      }),
+    ).toEqual({
+      primaryRowId: 'recA:2',
+      selectedRowIds: [aggregateId, 'recA:2'],
+    })
+  })
+
+  it('selects file_summary stem row', () => {
+    expect(
+      nicePoolSelectionFromMainGui({
+        tableId: 'file_summary',
+        rows: [{ stem: 'recA' }],
+        stem: 'recA',
+        mode: 'file',
+      }),
+    ).toEqual({ primaryRowId: 'recA', selectedRowIds: ['recA'] })
   })
 })

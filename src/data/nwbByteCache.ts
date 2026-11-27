@@ -1,10 +1,10 @@
 /**
  * Persistent full-file NWB byte cache (Cache API when available).
  *
- * One keying scheme for remote DANDI assets and full-file opens. Progressive
- * range Workers do not store partial ranges here; a successful background
- * full fetch writes the complete file under the same key so the next open is
- * local.
+ * One keying scheme for remote DANDI assets and full-file opens. Range Workers
+ * keep an in-memory chunk map only; when every chunk is present they write the
+ * assembled full file here so the next open is a cache hit. Partial/aborted
+ * fills are never stored.
  */
 
 const CACHE_NAME = 'sanpy-web-nwb-v1'

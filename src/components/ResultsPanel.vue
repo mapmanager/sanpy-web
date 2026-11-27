@@ -7,6 +7,7 @@ import {
   type DatasetInput,
   type NicePoolPreset,
   type NicePoolRow,
+  type NicePoolSelection,
   type NicePoolState,
   type NicePoolTheme,
   type PlotState,
@@ -32,6 +33,8 @@ const props = defineProps<{
   /** Optional package table switcher (all_spikes / file_summary). */
   tableOptions?: ReadonlyArray<{ id: string; label: string }> | null
   selectedTableId?: string | null
+  /** Main-GUI → NicePool selection (package tables). */
+  packageSelection?: NicePoolSelection | null
 }>()
 const emit = defineEmits<{ select: [id: string]; selectTable: [id: string] }>()
 const element = ref<NicePoolElement | null>(null)
@@ -179,12 +182,21 @@ watch(
   },
   { immediate: true },
 )
-// Package pooled rowIds are ``{stem}:{spikeNumber}``; main-viewer peak ids are bare spike
-// numbers. Echoing them clears NicePool selection — leave package selection alone.
+// Zarr path: peak ids match NicePool ``spikeNumber`` row ids.
 watch(() => props.selectedPeakId, (id) => {
   if (isPackageTable()) return
   element.value?.setPrimarySelection(id)
 })
+// Package path: App maps file/sweep/spike → pooled row ids.
+watch(
+  () => props.packageSelection,
+  async (selection) => {
+    if (!isPackageTable() || !selection) return
+    await nextTick()
+    element.value?.setSelection(plainJson(selection))
+  },
+  { deep: true },
+)
 watch(() => props.theme, async (theme) => { await nextTick(); element.value?.setTheme(theme) })
 function selection(event: Event): void { const id = (event as CustomEvent<{ primaryRowId: string | null }>).detail.primaryRowId; if (id) emit('select', id) }
 </script>

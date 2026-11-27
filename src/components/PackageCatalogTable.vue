@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { ExternalLink } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { CatalogColumnSpec, CatalogRow } from '../models/sanPyPackage'
 import { catalogHasAnalysis } from '../data/sanPyPackageLoader'
+import { catalogNeurosiftUrl } from '../data/neurosiftLinks'
 
 type SortDirection = 'asc' | 'desc'
 
@@ -82,6 +84,11 @@ function isLoaded(row: CatalogRow): boolean {
   return Boolean(stem && props.loadedStems?.has(stem))
 }
 
+/** Catalog ``neurosift_url`` when present. */
+function neurosiftHref(row: CatalogRow): string | null {
+  return catalogNeurosiftUrl(row.neurosift_url)
+}
+
 async function scrollSelectedIntoView(): Promise<void> {
   if (!props.selectedStem) return
   await nextTick()
@@ -101,8 +108,9 @@ watch(() => props.selectedStem, () => {
     <table>
       <thead>
         <tr>
-          <th class="row-index" scope="col" aria-label="Row number">#</th>
-          <th class="loaded-flag" scope="col" title="Loaded this session" aria-label="Loaded">L</th>
+          <th class="row-index" scope="col" aria-label="Row number"></th>
+          <th class="loaded-flag" scope="col" title="Loaded this session" aria-label="Loaded"></th>
+          <th class="neurosift-flag" scope="col" title="Open in Neurosift" aria-label="Neurosift"></th>
           <th
             v-for="column in displayColumns"
             :key="column.name"
@@ -133,6 +141,20 @@ watch(() => props.selectedStem, () => {
           <td class="loaded-flag" :aria-label="isLoaded(row) ? 'Loaded' : 'Not loaded'">
             {{ isLoaded(row) ? '✓' : '' }}
           </td>
+          <td class="neurosift-flag">
+            <a
+              v-if="neurosiftHref(row)"
+              class="neurosift-link"
+              :href="neurosiftHref(row)!"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open in Neurosift"
+              aria-label="Open in Neurosift"
+              @click.stop
+            >
+              <ExternalLink :size="14" aria-hidden="true" />
+            </a>
+          </td>
           <td v-for="column in displayColumns" :key="column.name">{{ cellText(row, column) }}</td>
         </tr>
       </tbody>
@@ -156,9 +178,19 @@ watch(() => props.selectedStem, () => {
   text-decoration: underline;
 }
 .row-index,
-.loaded-flag {
+.loaded-flag,
+.neurosift-flag {
   width: 2.25rem;
   text-align: center;
   white-space: nowrap;
+}
+.neurosift-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted, #94a3b8);
+}
+.neurosift-link:hover {
+  color: var(--text, #e2e8f0);
 }
 </style>

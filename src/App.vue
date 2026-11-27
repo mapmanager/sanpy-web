@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookOpen, Moon, Sun } from '@lucide/vue'
+import { BookOpen, ExternalLink, Moon, Sun } from '@lucide/vue'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import {
   SignalViewerWidget,
@@ -11,7 +11,7 @@ import {
   type SignalTraceUpdate,
   type SignalViewport,
 } from '@mapmanager/signal-viewer'
-import type { NicePoolRow } from '@mapmanager/nicepool'
+import type { NicePoolRow, NicePoolSelection } from '@mapmanager/nicepool'
 import CollectionTable from './components/CollectionTable.vue'
 import PackageCatalogTable from './components/PackageCatalogTable.vue'
 import AppToolbar from './components/AppToolbar.vue'
@@ -21,6 +21,7 @@ import ResizableSection from './components/ResizableSection.vue'
 import ResultsPanel from './components/ResultsPanel.vue'
 import { SanPyDerivativeSignalSource, SanPyZarrSignalSource, type RightAxisSignal } from './data/sanPyZarrSignalSource'
 import { abortError, isAbortError, throwIfAborted } from './data/abortError'
+import { catalogNeurosiftUrl, neurosiftSweepUrl } from './data/neurosiftLinks'
 import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
@@ -32,7 +33,9 @@ import {
   loadSanPyPackageFile,
 } from './data/sanPyPackageLoader'
 import {
+  nicePoolSelectionFromMainGui,
   resolvePackageNicePoolSelection,
+  type MainGuiSelectionMode,
   type PackageSelectionIntent,
 } from './data/sanPyPackageSelection'
 import {
@@ -134,6 +137,10 @@ const analysisResultDefinitions = ref<AnalysisResultDefinitions>({})
 const rightAxisSignal = ref<RightAxisSignal>('command')
 /** Package NWB: overlay every response sweep (no command / right axis). */
 const showAllSweeps = ref(false)
+/** When true, file changes keep the signal-viewer X viewport. */
+const holdXAxis = ref(false)
+/** Main GUI → NicePool selection for package tables. */
+const packageNicePoolSelection = ref<NicePoolSelection | null>(null)
 let recordingLoadController: AbortController | null = null
 /** Cancels in-flight plot installs (sweep scrub / All Sweeps / file swap). */
 let viewerLoadController: AbortController | null = null
@@ -145,6 +152,15 @@ const panelRecordingName = computed(
   () => recording.value?.name ?? packageFile.value?.fileName ?? 'Recording',
 )
 const packageSweepCount = computed(() => packageNwb.value?.recording.sweeps.length ?? 0)
+/** Neurosift file URL + ``tab=/acquisition/{responseName}`` for the current sweep. */
+const packageSweepNeurosiftUrl = computed(() => {
+  const fileUrl = packageFile.value?.neurosiftUrl
+  const responseName = packageNwb.value?.recording.sweeps[sweep.value]?.responseName
+  if (!fileUrl || !responseName) return null
+  return neurosiftSweepUrl(fileUrl, responseName)
+})
+/** File-level Neurosift URL for the selected catalog row (toolbar fallback). */
+const packageFileNeurosiftUrl = computed(() => catalogNeurosiftUrl(packageFile.value?.neurosiftUrl))
 const niceRows = computed<NicePoolRow[]>(() => nicePoolRows(peaks.value))
 const activePackageTable = computed<LoadedSanPyPackageTable | null>(() => {
   if (!packageSource.value) return null
@@ -203,11 +219,13 @@ function setLoadingDetail(detail: string | null): void {
 
 async function selectSweep(value: number): Promise<void> {
   sweepNumber.value = value
+  selectedPeakId.value = null
   if (packageNwb.value && showAllSweeps.value) {
     setLoadingDetail(`Loading ${packageFileLabel()} sweep ${value}…`)
     loading.value = true
     try {
       await highlightAllSweepsSelection()
+      syncNicePoolFromMainGui('sweep')
     } finally {
       loading.value = false
       setLoadingDetail(null)
@@ -218,10 +236,33 @@ async function selectSweep(value: number): Promise<void> {
   loading.value = true
   try {
     await reloadPackageOrZarrViewer(true)
+    syncNicePoolFromMainGui('sweep')
   } finally {
     loading.value = false
     setLoadingDetail(null)
   }
+}
+
+/**
+ * Push main-GUI file/sweep/spike focus into NicePool (package tables only).
+ *
+ * @param mode - Selection grain
+ */
+function syncNicePoolFromMainGui(mode: MainGuiSelectionMode): void {
+  const table = activePackageTable.value
+  const stem = selectedStem.value
+  if (!packageSource.value || !table || !stem) {
+    packageNicePoolSelection.value = null
+    return
+  }
+  packageNicePoolSelection.value = nicePoolSelectionFromMainGui({
+    tableId: packageNicePoolTableId.value,
+    rows: table.rows,
+    stem,
+    mode,
+    sweepIndex: sweep.value,
+    spikeNumber: selectedPeakId.value,
+  })
 }
 
 async function toggleAllSweeps(event: Event): Promise<void> {
@@ -351,6 +392,7 @@ function clearDetailState(): void {
   recordingPath.value = null
   packageFile.value = null
   packageNwbError.value = null
+  packageNicePoolSelection.value = null
   closePackageNwb()
   peaks.value = []
   overlayDefinitions.value = []
@@ -393,7 +435,10 @@ function markPackageStemLoaded(stem: string): void {
 }
 
 function selectPackageNicePoolTable(id: string): void {
-  if (id === 'all_spikes' || id === 'file_summary') packageNicePoolTableId.value = id
+  if (id !== 'all_spikes' && id !== 'file_summary') return
+  packageNicePoolTableId.value = id
+  if (!selectedStem.value) return
+  syncNicePoolFromMainGui(selectedPeakId.value ? 'spike' : 'file')
 }
 
 async function openRoot(
@@ -516,6 +561,8 @@ function packageFocusFromIntent(
 
 /** Apply NicePool package selection: file (+ optional sweep/spike) in one viewer update. */
 async function applyPackageSelection(intent: PackageSelectionIntent): Promise<void> {
+  // Do not syncNicePoolFromMainGui here — that would echo back and replace the
+  // user's NicePool selection (often aggregate ids) with source row ids.
   if (selectedStem.value === intent.stem && packageFile.value) {
     if (intent.sweepIndex === null && intent.spikeNumber === null) return
     const focus = packageFocusFromIntent(intent, packageSweepCount.value)
@@ -535,7 +582,7 @@ async function applyPackageSelection(intent: PackageSelectionIntent): Promise<vo
     }
     return
   }
-  await selectPackageFile(intent.stem, intent)
+  await selectPackageFile(intent.stem, intent, { syncNicePool: false })
 }
 
 async function onPackageNicePoolSelect(primaryRowId: string): Promise<void> {
@@ -557,9 +604,14 @@ function onResultsSelect(id: string): void {
   selectPeak(id)
 }
 
-async function selectPackageFile(stem: string, focus: PackageSelectionIntent | null = null): Promise<void> {
+async function selectPackageFile(
+  stem: string,
+  focus: PackageSelectionIntent | null = null,
+  options?: { syncNicePool?: boolean },
+): Promise<void> {
   const collection = packageSource.value
   if (!collection) return
+  const syncNicePool = options?.syncNicePool !== false
   recordingLoadController?.abort()
   viewerLoadController?.abort()
   const controller = new AbortController()
@@ -625,9 +677,12 @@ async function selectPackageFile(stem: string, focus: PackageSelectionIntent | n
     throwIfAborted(controller.signal)
     if (selectedStem.value !== stem) throw abortError()
     setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
-    await reloadPackageOrZarrViewer(false)
+    await reloadPackageOrZarrViewer(holdXAxis.value)
     throwIfAborted(controller.signal)
     if (nextNwb && selectedStem.value === stem) markPackageStemLoaded(stem)
+    if (syncNicePool) {
+      syncNicePoolFromMainGui(resolvedFocus.spikeNumber ? 'spike' : 'file')
+    }
   })
   if (recordingLoadController === controller) recordingLoadController = null
 }
@@ -712,6 +767,9 @@ function selectPeak(id: string | null): void {
   selectedPeakId.value = resultIdFromOverlay(id)
   const pointId = id?.includes(':') ? id : defaultOverlayPointId(id)
   if (viewer.value) viewer.value.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: pointId })
+  if (packageSource.value) {
+    syncNicePoolFromMainGui(selectedPeakId.value ? 'spike' : 'sweep')
+  }
 }
 
 function configureViewer(widget: ViewerApi | null): void {
@@ -992,7 +1050,6 @@ void initialize()
               </select>
             </label>
           </header>
-          <div class="plot-title">Recorded signal</div>
           <ResizableSection label="Resize recorded signal" :initial-height="180" :maximum-height="900">
             <SignalViewerWidget
               ref="viewer"
@@ -1078,11 +1135,26 @@ void initialize()
                 />
                 All Sweeps
               </label>
+              <label class="all-sweeps-toggle">
+                <input v-model="holdXAxis" type="checkbox" />
+                Hold X
+              </label>
+              <a
+                v-if="packageSweepNeurosiftUrl || packageFileNeurosiftUrl"
+                class="all-sweeps-toggle neurosift-sweep-link"
+                :href="packageSweepNeurosiftUrl ?? packageFileNeurosiftUrl!"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="packageSweepNeurosiftUrl ? 'Open current sweep in Neurosift' : 'Open file in Neurosift'"
+                :aria-label="packageSweepNeurosiftUrl ? 'Open current sweep in Neurosift' : 'Open file in Neurosift'"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+                Neurosift
+              </a>
             </div>
           </header>
           <p v-if="!packageFile.hasAnalysis" class="empty">No ipfx analysis for this mirrored file.</p>
           <template v-if="packageNwb">
-            <div class="plot-title">Recorded signal</div>
             <ResizableSection label="Resize recorded signal" :initial-height="220" :maximum-height="900">
               <SignalViewerWidget
                 ref="viewer"
@@ -1111,9 +1183,6 @@ void initialize()
             </ResizableSection>
           </template>
           <p v-else-if="packageNwbError" class="empty">{{ packageNwbError }}</p>
-          <p v-if="packageFile.neurosiftUrl" class="empty">
-            <a :href="packageFile.neurosiftUrl" target="_blank" rel="noopener noreferrer">Open in Neurosift</a>
-          </p>
         </section>
       </template>
       <section v-else class="welcome">
@@ -1156,6 +1225,7 @@ void initialize()
       :nice-pool-presets="activePackageTable?.presets"
       :table-options="packageSource ? packageNicePoolTableOptions : null"
       :selected-table-id="packageSource ? packageNicePoolTableId : null"
+      :package-selection="packageNicePoolSelection"
       @select="onResultsSelect"
       @select-table="selectPackageNicePoolTable"
     />

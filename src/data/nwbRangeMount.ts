@@ -1,0 +1,243 @@
+/**
+ * Mount a remote NWB as an h5wasm VFS file backed by HTTP Range GETs.
+ *
+ * Sync XHR is required inside ``stream_ops.read`` (h5wasm cannot await). This
+ * module must run only in a Worker. Background fill uses async ``fetch`` into
+ * the same chunk map so later reads hit memory; when every chunk is present the
+ * assembled bytes can be written to the Cache API (main or Worker).
+ */
+
+/** Bytes per Range chunk (matches acqstore-io dandi-viewer). */
+export const NWB_RANGE_CHUNK = 16 * 1024
+
+export interface RangeFilesystem {
+  createFile(
+    parent: string,
+    name: string,
+    properties: { contents: Uint8Array },
+    canRead: boolean,
+    canWrite: boolean,
+  ): RangeFsNode
+  unlink(path: string): void
+}
+
+interface RangeFsNode {
+  contents: unknown
+  usedBytes?: number
+  stream_ops: {
+    read: (
+      stream: unknown,
+      buffer: Uint8Array,
+      offset: number,
+      length: number,
+      position: number,
+    ) => number
+  }
+}
+
+export interface RangeMount {
+  /** Total file size in bytes. */
+  readonly fileSize: number
+  /** Bytes transferred via Range so far (sync + async). */
+  bytesTransferred: () => number
+  /** True when every chunk index is present in the map. */
+  isComplete: () => boolean
+  /** Fetch missing chunks with ``fetch`` until complete or aborted. */
+  fillRemaining: (signal?: AbortSignal) => Promise<void>
+  /** Assemble a contiguous copy when {@link isComplete}. */
+  assembleBytes: () => Uint8Array
+  close: () => void
+}
+
+/**
+ * Parse ``Content-Range: bytes start-end/total`` total length.
+ *
+ * @param header - Raw Content-Range header value
+ * @returns Total length, or null when absent/invalid
+ */
+export function parseContentRangeTotal(header: string | null): number | null {
+  if (!header) return null
+  const match = /bytes\s+\d+-\d+\/(\d+)/i.exec(header.trim())
+  if (!match) return null
+  const total = Number(match[1])
+  return Number.isInteger(total) && total > 0 ? total : null
+}
+
+/**
+ * Mount ``filename`` and serve reads via HTTP Range into a chunk map.
+ *
+ * @param filesystem - h5wasm FS-like createFile/unlink
+ * @param filename - Absolute VFS path (for example ``/remote.nwb``)
+ * @param url - Absolute blob URL that accepts Range GETs
+ */
+export function mountRangeFile(
+  filesystem: RangeFilesystem,
+  filename: string,
+  url: string,
+): RangeMount {
+  const fileSize = probeFileSize(url)
+  const chunks = new Map<number, Uint8Array>()
+  let transferred = 0
+  const chunkCount = Math.ceil(fileSize / NWB_RANGE_CHUNK)
+
+  const slash = filename.lastIndexOf('/')
+  const parent = slash <= 0 ? '/' : filename.slice(0, slash)
+  const name = filename.slice(slash + 1)
+  const node = filesystem.createFile(parent, name, { contents: new Uint8Array(0) }, true, false)
+  node.contents = {
+    length: fileSize,
+    get(index: number): number {
+      const chunk = loadSync(index / NWB_RANGE_CHUNK | 0)
+      return chunk[index % NWB_RANGE_CHUNK] ?? 0
+    },
+  }
+  Object.defineProperty(node, 'usedBytes', { get: () => fileSize })
+  node.stream_ops = Object.assign({}, node.stream_ops, {
+    read(
+      _stream: unknown,
+      buffer: Uint8Array,
+      offset: number,
+      lengthToRead: number,
+      position: number,
+    ): number {
+      if (position >= fileSize) return 0
+      const end = Math.min(position + lengthToRead, fileSize)
+      let copied = 0
+      let cursor = position
+      while (cursor < end) {
+        const chunk = loadSync(cursor / NWB_RANGE_CHUNK | 0)
+        const start = cursor % NWB_RANGE_CHUNK
+        const count = Math.min(chunk.length - start, end - cursor)
+        buffer.set(chunk.subarray(start, start + count), offset + copied)
+        copied += count
+        cursor += count
+      }
+      return copied
+    },
+  })
+
+  return {
+    fileSize,
+    bytesTransferred: () => transferred,
+    isComplete: () => chunks.size >= chunkCount,
+    fillRemaining,
+    assembleBytes,
+    close() {
+      try {
+        filesystem.unlink(filename)
+      } catch {
+        // already gone
+      }
+    },
+  }
+
+  function loadSync(index: number): Uint8Array {
+    const cached = chunks.get(index)
+    if (cached) return cached
+    const start = index * NWB_RANGE_CHUNK
+    const end = Math.min(start + NWB_RANGE_CHUNK, fileSize) - 1
+    const chunk = readRangeSync(url, start, end)
+    chunks.set(index, chunk)
+    return chunk
+  }
+
+  async function fillRemaining(signal?: AbortSignal): Promise<void> {
+    for (let index = 0; index < chunkCount; index += 1) {
+      if (signal?.aborted) return
+      if (chunks.has(index)) continue
+      const start = index * NWB_RANGE_CHUNK
+      const end = Math.min(start + NWB_RANGE_CHUNK, fileSize) - 1
+      const chunk = await readRangeAsync(url, start, end, signal)
+      if (signal?.aborted) return
+      if (!chunks.has(index)) {
+        chunks.set(index, chunk)
+        transferred += chunk.byteLength
+      }
+    }
+  }
+
+  function assembleBytes(): Uint8Array {
+    if (chunks.size < chunkCount) {
+      throw new Error('Cannot assemble NWB bytes before Range fill completes.')
+    }
+    const out = new Uint8Array(fileSize)
+    for (let index = 0; index < chunkCount; index += 1) {
+      const chunk = chunks.get(index)
+      if (!chunk) throw new Error(`Missing Range chunk ${index}`)
+      out.set(chunk, index * NWB_RANGE_CHUNK)
+    }
+    return out
+  }
+
+  function readRangeSync(blobUrl: string, start: number, end: number): Uint8Array {
+    const requested = end - start + 1
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', blobUrl, false)
+    xhr.responseType = 'arraybuffer'
+    xhr.setRequestHeader('Range', `bytes=${start}-${end}`)
+    xhr.send()
+    if (xhr.status === 0) throw new Error('The blob did not allow a Range read.')
+    if (xhr.status !== 206 && xhr.status !== 200) {
+      throw new Error(`Range read failed (${xhr.status}).`)
+    }
+    if (!(xhr.response instanceof ArrayBuffer)) {
+      throw new Error('Range read returned no bytes.')
+    }
+    const bytes = new Uint8Array(xhr.response)
+    if (xhr.status === 200 && bytes.byteLength !== requested) {
+      throw new Error('Server ignored Range and returned a different size.')
+    }
+    if (xhr.status === 206 && bytes.byteLength !== requested) {
+      throw new Error('Range response size mismatch.')
+    }
+    if (xhr.status === 200 && bytes.byteLength === fileSize && fileSize > NWB_RANGE_CHUNK) {
+      throw new Error('Server ignored Range and returned the whole file.')
+    }
+    transferred += bytes.byteLength
+    return bytes
+  }
+}
+
+async function readRangeAsync(
+  blobUrl: string,
+  start: number,
+  end: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const requested = end - start + 1
+  const response = await fetch(blobUrl, {
+    headers: { Range: `bytes=${start}-${end}` },
+    signal,
+  })
+  if (!response.ok && response.status !== 206) {
+    throw new Error(`Range fetch failed (${response.status}).`)
+  }
+  const buffer = new Uint8Array(await response.arrayBuffer())
+  if (buffer.byteLength !== requested) {
+    throw new Error('Async Range response size mismatch.')
+  }
+  return buffer
+}
+
+/**
+ * Discover file size with ``GET Range: bytes=0-0`` (S3 signed URLs reject HEAD).
+ *
+ * @param url - Absolute blob URL
+ */
+function probeFileSize(url: string): number {
+  const xhr = new XMLHttpRequest()
+  xhr.open('GET', url, false)
+  xhr.responseType = 'arraybuffer'
+  xhr.setRequestHeader('Range', 'bytes=0-0')
+  xhr.send()
+  if (xhr.status === 0) throw new Error('The blob did not allow a length probe.')
+  if (xhr.status !== 206 && xhr.status !== 200) {
+    throw new Error(`Could not probe blob length (${xhr.status}).`)
+  }
+  const total = parseContentRangeTotal(xhr.getResponseHeader('Content-Range'))
+  if (total != null) return total
+  if (xhr.status === 200 && xhr.response instanceof ArrayBuffer && xhr.response.byteLength > 0) {
+    return xhr.response.byteLength
+  }
+  throw new Error('The blob did not provide a Content-Range total length.')
+}

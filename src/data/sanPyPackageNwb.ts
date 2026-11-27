@@ -3,6 +3,7 @@
 import type { ResourceFetch } from '../models/traceCollection'
 import { abortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
+import { NwbRangeSession } from './nwbRangeSession'
 import {
   readSweepSamples,
   recordingFromHandle,
@@ -40,30 +41,36 @@ async function loadH5Wasm(): Promise<H5WasmModule> {
   return h5wasmPromise
 }
 
+type BytesBackend = {
+  kind: 'bytes'
+  file: H5File
+  vfsPath: string
+  fs: { unlink: (path: string) => void }
+}
+
+type RangeBackend = {
+  kind: 'range'
+  session: NwbRangeSession
+}
+
 /**
- * Open NWB bytes via Cache API when present, otherwise full-file fetch.
+ * Open an icephys NWB for plotting.
  *
- * Progressive Range/Worker streaming is deferred until selection→plot cancel
- * is solid on this full-file path.
+ * Order: Cache API hit → full-file open on the page thread. Otherwise http(s)
+ * opens via a Range Worker (first paint after metadata + sweep 0); the same
+ * Worker keeps filling byte chunks until complete or {@link close}, then writes
+ * the assembled file into the Cache API. Range open failure falls back to one
+ * full-file fetch + cache write.
  */
 export class PackageNwbFile {
   readonly recording: PackageNwbRecording
-  readonly #file: H5File
-  readonly #vfsPath: string
-  readonly #fs: { unlink: (path: string) => void }
+  readonly #backend: BytesBackend | RangeBackend
   readonly #cache = new Map<number, PackageNwbSweepSamples>()
   #closed = false
 
-  private constructor(
-    recording: PackageNwbRecording,
-    file: H5File,
-    vfsPath: string,
-    fs: { unlink: (path: string) => void },
-  ) {
+  private constructor(recording: PackageNwbRecording, backend: BytesBackend | RangeBackend) {
     this.recording = recording
-    this.#file = file
-    this.#vfsPath = vfsPath
-    this.#fs = fs
+    this.#backend = backend
   }
 
   /** True after {@link close}. */
@@ -86,7 +93,29 @@ export class PackageNwbFile {
     options?: { assetId?: string | null },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
-    const buffer = await loadNwbBytes(url, resourceFetch, signal, options?.assetId)
+    const key = nwbCacheKey({ assetId: options?.assetId, url: url.href })
+    const cached = await readNwbBytes(key)
+    throwIfAborted(signal)
+    if (cached && cached.byteLength > 0) {
+      return PackageNwbFile.openFromBytes(cached, url.href, signal)
+    }
+
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      try {
+        const session = await NwbRangeSession.open(url.href, key, signal)
+        throwIfAborted(signal)
+        return new PackageNwbFile(session.recording, { kind: 'range', session })
+      } catch (error) {
+        throwIfAborted(signal)
+        if (signal?.aborted) throw abortError()
+        // Range unsupported / probe failure → full download once.
+        console.warn('NWB Range open failed; falling back to full-file fetch.', error)
+      }
+    }
+
+    const buffer = await fetchFullNwbBytes(url, resourceFetch, signal)
+    throwIfAborted(signal)
+    await writeNwbBytes(key, buffer)
     return PackageNwbFile.openFromBytes(buffer, url.href, signal)
   }
 
@@ -116,7 +145,7 @@ export class PackageNwbFile {
     const file = new h5wasm.File(vfsPath, 'r')
     try {
       const recording = recordingFromHandle(file, path)
-      return new PackageNwbFile(recording, file, vfsPath, FS)
+      return new PackageNwbFile(recording, { kind: 'bytes', file, vfsPath, fs: FS })
     } catch (error) {
       try {
         file.close()
@@ -136,13 +165,17 @@ export class PackageNwbFile {
     if (this.#closed) return
     this.#closed = true
     this.#cache.clear()
+    if (this.#backend.kind === 'range') {
+      this.#backend.session.close()
+      return
+    }
     try {
-      this.#file.close()
+      this.#backend.file.close()
     } catch {
       // ignore
     }
     try {
-      this.#fs.unlink(this.#vfsPath)
+      this.#backend.fs.unlink(this.#backend.vfsPath)
     } catch {
       // ignore
     }
@@ -159,7 +192,12 @@ export class PackageNwbFile {
     if (this.#closed) throw abortError('Package NWB was closed.')
     const cached = this.#cache.get(sweepIndex)
     if (cached) return cached
-    const samples = readSweepSamples(this.#file, this.recording, sweepIndex)
+    let samples: PackageNwbSweepSamples
+    if (this.#backend.kind === 'range') {
+      samples = await this.#backend.session.readSweep(sweepIndex, signal)
+    } else {
+      samples = readSweepSamples(this.#backend.file, this.recording, sweepIndex)
+    }
     throwIfAborted(signal)
     if (this.#closed) throw abortError('Package NWB was closed.')
     this.#cache.set(sweepIndex, samples)
@@ -208,19 +246,12 @@ export function resolvePackageNwbSource(
   return null
 }
 
-async function loadNwbBytes(
+async function fetchFullNwbBytes(
   url: URL,
   resourceFetch: ResourceFetch,
   signal: AbortSignal | undefined,
-  assetId: string | null | undefined,
 ): Promise<Uint8Array> {
   throwIfAborted(signal)
-  const key = nwbCacheKey({ assetId, url: url.href })
-  const cached = await readNwbBytes(key)
-  throwIfAborted(signal)
-  if (cached && cached.byteLength > 0) {
-    return cached
-  }
   const response = await resourceFetch(url, signal ? { signal } : undefined)
   throwIfAborted(signal)
   if (!response.ok) {
@@ -228,6 +259,5 @@ async function loadNwbBytes(
   }
   const buffer = new Uint8Array(await response.arrayBuffer())
   throwIfAborted(signal)
-  await writeNwbBytes(key, buffer, response.headers.get('Content-Type') ?? 'application/x-nwb')
   return buffer
 }
