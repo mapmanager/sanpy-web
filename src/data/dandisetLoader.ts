@@ -44,11 +44,12 @@ export const dandisetColumns: CatalogColumnSpec[] = [
 
 export function parseDandisetInput(input: string): { id: string; version?: string } {
   const value = input.trim()
-  if (/^\d{6}$/.test(value)) return { id: value }
+  const identifier = /^(?:DANDI:)?(\d{6})$/i.exec(value)
+  if (identifier?.[1]) return { id: identifier[1] }
   const url = URL.canParse(value) ? new URL(value) : null
   const match = url?.origin === 'https://dandiarchive.org' &&
     /^\/dandiset\/(\d{6})(?:\/([^/]+))?(?:\/files)?\/?$/.exec(url.pathname)
-  if (!match) throw new Error('Enter a six-digit DANDI ID or a DANDI Archive Dandiset URL.')
+  if (!match) throw new Error('Enter a six-digit DANDI ID, a DANDI: identifier, or a DANDI Archive URL.')
   const [, id, version] = match
   if (version && version !== 'draft' && version !== 'files' && !RELEASE.test(version)) {
     throw new Error('Enter a published Dandiset version or an explicit draft URL.')
@@ -71,7 +72,7 @@ export async function loadDandiset(input: string, signal?: AbortSignal): Promise
   }>(root, signal)
   if (summary.embargo_status !== 'OPEN') throw new Error('This Dandiset is not publicly accessible.')
   const version = requestedVersion ?? summary.most_recent_published_version?.version
-  if (!version) throw new Error('No published release. Use the explicit draft URL to open the public draft.')
+  if (!version) throw new Error(`No published release. To open the public draft, enter https://dandiarchive.org/dandiset/${id}/draft`)
 
   const assets = new Map<string, DandisetAsset>()
   const endpoint = new URL(`versions/${version}/assets/`, root)

@@ -7,6 +7,9 @@ describe('Dandiset catalog', () => {
 
   it('preserves leading zeros and explicit versions including public drafts', () => {
     expect(parseDandisetInput('001261')).toEqual({ id: '001261' })
+    expect(parseDandisetInput('DANDI:002029')).toEqual({ id: '002029' })
+    expect(parseDandisetInput('https://dandiarchive.org/dandiset/002029/draft'))
+      .toEqual({ id: '002029', version: 'draft' })
     expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/draft/files?location='))
       .toEqual({ id: '001261', version: 'draft' })
     expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/0.250917.2023'))
