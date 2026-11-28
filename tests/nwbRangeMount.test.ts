@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nwbCacheKey } from '../src/data/nwbByteCache'
 import { fetchDandiAssetContentSize, isDandiApiDownloadUrl } from '../src/data/nwbDandiUrl'
-import { parseContentRangeTotal } from '../src/data/nwbRangeMount'
+import { mountRangeFile, NWB_RANGE_CHUNK, parseContentRangeTotal } from '../src/data/nwbRangeMount'
 
 describe('nwbCacheKey', () => {
   it('uses https Cache API keys for asset and url forms', () => {
@@ -84,5 +84,40 @@ describe('fetchDandiAssetContentSize', () => {
       vi.fn(async () => new Response('missing', { status: 404 })),
     )
     expect(await fetchDandiAssetContentSize('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBeNull()
+  })
+})
+
+describe('indexed NWB reads', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shares in-flight blocks and fills only the missing bytes', async () => {
+    const size = 3 * NWB_RANGE_CHUNK + 5
+    const bytes = Uint8Array.from({ length: size }, (_, index) => index % 251)
+    const fetchRange = vi.fn(async (_url: string, init: RequestInit) => {
+      const range = new Headers(init.headers).get('Range')!
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range)!
+      return new Response(bytes.slice(Number(start), Number(end) + 1), { status: 206 })
+    })
+    vi.stubGlobal('fetch', fetchRange)
+    const mount = mountRangeFile({
+      createFile: () => ({
+        contents: null,
+        stream_ops: { read: () => 0 },
+      }),
+      unlink: () => undefined,
+    }, '/trace.nwb', 'https://example.test/asset', { fileSize: size })
+
+    const start = NWB_RANGE_CHUNK + 7
+    const [first, second] = await Promise.all([
+      mount.readBytes(start, NWB_RANGE_CHUNK),
+      mount.readBytes(start + 3, NWB_RANGE_CHUNK - 3),
+    ])
+    expect(fetchRange).toHaveBeenCalledTimes(1)
+    expect(first).toEqual(bytes.slice(start, start + NWB_RANGE_CHUNK))
+    expect(second).toEqual(first.slice(3))
+    await mount.fillRemaining()
+    expect(fetchRange).toHaveBeenCalledTimes(3)
+    expect(mount.bytesTransferred()).toBe(size)
+    expect(mount.assembleBytes()).toEqual(bytes)
   })
 })

@@ -86,6 +86,7 @@ export class PackageNwbFile {
     signal?: AbortSignal,
     options?: {
       assetId?: string | null
+      dandisetId?: string | null
       onDownloadStatus?: (detail: string) => void
     },
   ): Promise<PackageNwbFile> {
@@ -105,7 +106,13 @@ export class PackageNwbFile {
     })
     throwIfAborted(signal)
     if (!fileSize) throw new Error('Could not determine the DANDI NWB size for streaming.')
-    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
+    const assetId = options.assetId.trim()
+    const dandisetId = options.dandisetId?.trim()
+    const archive = url.hostname === 'api.sandbox.dandiarchive.org' ? 'dandi-staging' : 'dandi'
+    const lindi = dandisetId && /^\d{6}$/.test(dandisetId)
+      ? { assetId, url: `https://lindi.neurosift.org/${archive}/dandisets/${dandisetId}/assets/${encodeURIComponent(assetId)}/nwb.lindi.json` }
+      : undefined
+    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize, lindi })
     return new PackageNwbFile(session.recording, { kind: 'range', session })
   }
 

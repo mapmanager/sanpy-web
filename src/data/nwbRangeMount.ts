@@ -45,6 +45,7 @@ export interface RangeMount {
   isComplete: () => boolean
   /** Fetch missing chunks with ``fetch`` until complete or aborted. */
   fillRemaining: (signal?: AbortSignal) => Promise<void>
+  readBytes: (offset: number, length: number, signal?: AbortSignal) => Promise<Uint8Array>
   /** Assemble a contiguous copy when {@link isComplete}. */
   assembleBytes: () => Uint8Array<ArrayBuffer>
   close: () => void
@@ -85,6 +86,7 @@ export function mountRangeFile(
       ? known
       : probeFileSize(url)
   const chunks = new Map<number, Uint8Array>()
+  const pendingBlocks = new Map<number, Promise<void>>()
   let transferred = 0
   const chunkCount = Math.ceil(fileSize / NWB_RANGE_CHUNK)
 
@@ -129,6 +131,7 @@ export function mountRangeFile(
     bytesTransferred: () => transferred,
     isComplete: () => chunks.size >= chunkCount,
     fillRemaining,
+    readBytes,
     assembleBytes,
     close() {
       try {
@@ -152,24 +155,59 @@ export function mountRangeFile(
   async function fillRemaining(signal?: AbortSignal): Promise<void> {
     let index = 0
     while (index < chunkCount && !signal?.aborted) {
+      const pending = pendingBlocks.get(index)
+      if (pending) await pending
       if (chunks.has(index)) {
         index += 1
         continue
       }
       const first = index
       const limit = Math.min(first + FILL_BATCH_BLOCKS, chunkCount)
-      while (index < limit && !chunks.has(index)) index += 1
-      const start = first * NWB_RANGE_CHUNK
-      const end = Math.min(index * NWB_RANGE_CHUNK, fileSize) - 1
-      const batch = await readRangeAsync(url, start, end, signal)
-      if (signal?.aborted) return
-      transferred += batch.byteLength
-      for (let block = first; block < index; block += 1) {
-        if (chunks.has(block)) continue
-        const offset = (block - first) * NWB_RANGE_CHUNK
-        chunks.set(block, batch.subarray(offset, offset + NWB_RANGE_CHUNK))
-      }
+      while (index < limit && !chunks.has(index) && !pendingBlocks.has(index)) index += 1
+      await loadBatch(first, index, signal)
     }
+  }
+
+  function loadBatch(first: number, limit: number, signal?: AbortSignal): Promise<void> {
+    const start = first * NWB_RANGE_CHUNK
+    const end = Math.min(limit * NWB_RANGE_CHUNK, fileSize) - 1
+    const pending = readRangeAsync(url, start, end, signal).then((batch) => {
+      transferred += batch.byteLength
+      for (let block = first; block < limit; block += 1) {
+        const offset = (block - first) * NWB_RANGE_CHUNK
+        if (!chunks.has(block)) chunks.set(block, batch.subarray(offset, offset + NWB_RANGE_CHUNK))
+      }
+    }).finally(() => {
+      for (let block = first; block < limit; block += 1) pendingBlocks.delete(block)
+    })
+    for (let block = first; block < limit; block += 1) pendingBlocks.set(block, pending)
+    return pending
+  }
+
+  async function readBytes(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array> {
+    const first = Math.floor(offset / NWB_RANGE_CHUNK)
+    const limit = Math.ceil((offset + length) / NWB_RANGE_CHUNK)
+    const reads = new Set<Promise<void>>()
+    for (let block = first; block < limit;) {
+      const pending = pendingBlocks.get(block)
+      if (pending) reads.add(pending)
+      if (pending || chunks.has(block)) {
+        block += 1
+        continue
+      }
+      const start = block++
+      while (block < limit && !chunks.has(block) && !pendingBlocks.has(block)) block += 1
+      reads.add(loadBatch(start, block, signal))
+    }
+    await Promise.all(reads)
+    const bytes = new Uint8Array(length)
+    for (let block = first; block < limit; block += 1) {
+      const chunk = chunks.get(block)!
+      const position = block * NWB_RANGE_CHUNK - offset
+      const start = Math.max(0, -position)
+      bytes.set(chunk.subarray(start, Math.min(chunk.length, length - position)), Math.max(0, position))
+    }
+    return bytes
   }
 
   function assembleBytes(): Uint8Array<ArrayBuffer> {

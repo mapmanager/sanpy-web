@@ -7,6 +7,7 @@
 
 import { FS, File as H5File, ready } from 'h5wasm'
 
+import { openLindiIcephys } from './nwbLindi'
 import { resolveNwbBlobUrl } from './nwbDandiUrl'
 import {
   readSweepSamples,
@@ -22,6 +23,7 @@ export type NwbRangeRequest =
       id: number
       type: 'open'
       url: string
+      lindi?: { url: string; assetId: string }
       /** Known total bytes when CORS hides Content-Range (e.g. DANDI). */
       fileSize?: number | null
     }
@@ -53,7 +55,8 @@ interface WorkerFilesystem extends RangeFilesystem {
 }
 
 interface SessionState {
-  file: PackageH5File
+  readSweep: (index: number) => Promise<PackageNwbSweepSamples>
+  closeFile: () => void
   mount: RangeMount
   recording: PackageNwbRecording
   sweepCache: Map<number, PackageNwbSweepSamples>
@@ -83,7 +86,7 @@ self.onmessage = (event: MessageEvent<NwbRangeRequest>) => {
         return
       }
       if (request.type === 'readSweep') {
-        handleReadSweep(request)
+        await handleReadSweep(request)
         return
       }
       if (request.type === 'close') {
@@ -113,21 +116,43 @@ async function handleOpen(
     fileSize: request.fileSize,
   })
   let file: PackageH5File | null = null
+  const fillController = new AbortController()
+  const getFile = () => file ??= new H5File(vfsPath, 'r') as unknown as PackageH5File
   try {
-    file = new H5File(vfsPath, 'r') as unknown as PackageH5File
-    const recording = recordingFromHandle(file, request.url)
-    const fillController = new AbortController()
+    let indexed: Awaited<ReturnType<typeof openLindiIcephys>> | undefined
+    let first: PackageNwbSweepSamples | undefined
+    if (request.lindi) {
+      try {
+        indexed = await openLindiIcephys(
+          request.lindi.url, request.url, request.lindi.assetId, mount.fileSize,
+          (offset, length) => mount.readBytes(offset, length, fillController.signal),
+          fillController.signal,
+        )
+        first = await indexed.readSweep(0)
+      } catch {
+        indexed = undefined
+      }
+    }
+    const recording = indexed?.recording ?? recordingFromHandle(getFile(), request.url)
     const state: SessionState = {
-      file,
       mount,
       recording,
+      closeFile: () => file?.close(),
+      readSweep: async (index) => {
+        if (indexed && !mount.isComplete()) {
+          try {
+            return await indexed.readSweep(index)
+          } catch {
+            indexed = undefined
+          }
+        }
+        return readSweepSamples(getFile(), recording, index)
+      },
       sweepCache: new Map(),
       fillController,
     }
     session = state
-    // Force the byte ranges needed for sweep 0 before first paint returns.
-    const first = readSweepSamples(file, recording, 0)
-    state.sweepCache.set(0, first)
+    state.sweepCache.set(0, first ?? await state.readSweep(0))
     const openBytes = mount.bytesTransferred()
     if (mount.fileSize > 64 * 1024 && openBytes >= mount.fileSize) {
       throw new Error('Range open downloaded the whole file while reading the header.')
@@ -143,24 +168,19 @@ async function handleOpen(
     void runBackgroundFill(state)
   } catch (error) {
     session = null
-    if (file) {
-      try {
-        ;(file as unknown as { close: () => void }).close()
-      } catch {
-        // ignore
-      }
-    }
+    fillController.abort()
+    try { (file as PackageH5File | null)?.close() } catch { /* already closed */ }
     mount.close()
     throw error
   }
 }
 
-function handleReadSweep(request: Extract<NwbRangeRequest, { type: 'readSweep' }>): void {
+async function handleReadSweep(request: Extract<NwbRangeRequest, { type: 'readSweep' }>): Promise<void> {
   const state = session
   if (!state) throw new Error('No Range NWB session is open.')
   let samples = state.sweepCache.get(request.sweepIndex)
   if (!samples) {
-    samples = readSweepSamples(state.file, state.recording, request.sweepIndex)
+    samples = await state.readSweep(request.sweepIndex)
     state.sweepCache.set(request.sweepIndex, samples)
   }
   // Copy before transfer so the worker sweep cache keeps usable arrays.
@@ -204,7 +224,7 @@ function disposeSession(): void {
   state.fillController.abort()
   state.sweepCache.clear()
   try {
-    ;(state.file as unknown as { close: () => void }).close()
+    state.closeFile()
   } catch {
     // ignore
   }

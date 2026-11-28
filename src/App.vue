@@ -644,6 +644,7 @@ async function selectPackageFile(
       if (!nwbUrl) throw new Error('The catalog row has no remote DANDI NWB URL.')
       nextNwb = await PackageNwbFile.open(nwbUrl, signal, {
         assetId: typeof row.asset_id === 'string' ? row.asset_id : null,
+        dandisetId: row.dandiset_id == null ? null : String(row.dandiset_id).padStart(6, '0'),
         onDownloadStatus: (detail) => {
           if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
         },

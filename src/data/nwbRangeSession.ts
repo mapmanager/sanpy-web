@@ -67,7 +67,7 @@ export class NwbRangeSession {
     url: string,
     cacheKey: string | null,
     signal?: AbortSignal,
-    options?: { fileSize?: number | null },
+    options?: { fileSize?: number | null; lindi?: { url: string; assetId: string } },
   ): Promise<NwbRangeSession> {
     throwIfAborted(signal)
     const worker = new Worker(new URL('./nwbRangeWorker.ts', import.meta.url), {
@@ -125,6 +125,7 @@ export class NwbRangeSession {
         type: 'open',
         url,
         fileSize: options?.fileSize ?? null,
+        lindi: options?.lindi,
       } satisfies NwbRangeRequest)
       const opened = await openPromise
       throwIfAborted(signal)
