@@ -617,7 +617,7 @@ async function selectPackageFile(
   if (!collection) return
   const syncNicePool = options?.syncNicePool !== false
   recordingLoadController?.abort()
-  viewerLoadController?.abort()
+  closePackageNwb()
   const controller = new AbortController()
   recordingLoadController = controller
   selectedStem.value = stem
@@ -640,7 +640,7 @@ async function selectPackageFile(
       try {
         nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal, {
           assetId: next.assetId,
-          onFullFileDownload: (detail) => {
+          onDownloadStatus: (detail) => {
             setLoadingDetail(`${detail} — ${label}`)
           },
         })
@@ -664,10 +664,8 @@ async function selectPackageFile(
       focus ?? { stem, sweepIndex: null, spikeNumber: null },
       nextNwb?.recording.sweeps.length ?? 0,
     )
-    const previousNwb = packageNwb.value
     packageFile.value = next
     packageNwb.value = nextNwb
-    if (previousNwb && previousNwb !== nextNwb) previousNwb.close()
     peaks.value = next.spikes
     experimentalMetadata.value = next.experimentalMetadata
     experimentalMetadataDefinitions.value = next.experimentalMetadataDefinitions

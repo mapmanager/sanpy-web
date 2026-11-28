@@ -1,9 +1,10 @@
 /** Browser NWB reader for ``sanpy-package`` icephys files (h5wasm). */
 
 import type { ResourceFetch } from '../models/traceCollection'
-import { abortError, throwIfAborted } from './abortError'
+import { abortError, isAbortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
-import type { NwbRangeSession } from './nwbRangeSession'
+import { fetchDandiAssetContentSize } from './nwbDandiUrl'
+import { NwbRangeSession } from './nwbRangeSession'
 import {
   readSweepSamples,
   recordingFromHandle,
@@ -56,11 +57,8 @@ type RangeBackend = {
 /**
  * Open an icephys NWB for plotting.
  *
- * Order: Cache API hit → bytes backend. On miss: one full-file download, cache
- * write, bytes backend. HTTP Range / Worker streaming remains in-tree
- * ({@link NwbRangeSession}) but is not the Mode 1 default — progressive Range
- * first-paint was snappy for sweep 0, then made later sweeps and revisit-cache
- * unreliable against DANDI (chunked sync XHR + fill abort on row change).
+ * Prefer a complete cached file. In development, ?nwbRange=1 enables
+ * the experimental Range reader for remote DANDI assets with a known size.
  */
 export class PackageNwbFile {
   readonly recording: PackageNwbRecording
@@ -85,7 +83,7 @@ export class PackageNwbFile {
    * @param resourceFetch - Fetch implementation (supports folder handles)
    * @param signal - Optional abort signal
    * @param options.assetId - Optional DANDI asset id for stable cache keys
-   * @param options.onFullFileDownload - Called before the cache-miss full fetch
+   * @param options.onDownloadStatus - Reports the active transport
    */
   static async open(
     url: URL,
@@ -93,7 +91,7 @@ export class PackageNwbFile {
     signal?: AbortSignal,
     options?: {
       assetId?: string | null
-      onFullFileDownload?: (detail: string) => void
+      onDownloadStatus?: (detail: string) => void
     },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
@@ -104,7 +102,29 @@ export class PackageNwbFile {
       return PackageNwbFile.openFromBytes(cached, url.href, signal)
     }
 
-    options?.onFullFileDownload?.('Downloading full NWB…')
+    if (
+      import.meta.env.DEV &&
+      new URLSearchParams(globalThis.location?.search).get('nwbRange') === '1' &&
+      options?.assetId &&
+      (url.hostname === 'dandiarchive.s3.amazonaws.com' ||
+        url.hostname === 'api.dandiarchive.org')
+    ) {
+      options.onDownloadStatus?.('Opening NWB with byte ranges…')
+      const fileSize = await fetchDandiAssetContentSize(options.assetId, signal)
+      throwIfAborted(signal)
+      if (fileSize) {
+        try {
+          const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
+          return new PackageNwbFile(session.recording, { kind: 'range', session })
+        } catch (error) {
+          throwIfAborted(signal)
+          if (isAbortError(error)) throw error
+          console.warn('NWB Range open failed. Falling back to a full download.', error)
+        }
+      }
+    }
+
+    options?.onDownloadStatus?.('Downloading full NWB…')
 
     const buffer = await fetchFullNwbBytes(url, resourceFetch, signal)
     throwIfAborted(signal)

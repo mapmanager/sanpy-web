@@ -7,8 +7,8 @@
  * assembled bytes can be written to the Cache API (main or Worker).
  */
 
-/** Bytes per Range chunk (matches acqstore-io dandi-viewer). */
-export const NWB_RANGE_CHUNK = 16 * 1024
+/** Initial block size for the direct HDF5 trial, matching Neurosift's default. */
+export const NWB_RANGE_CHUNK = 100 * 1024
 
 export interface RangeFilesystem {
   createFile(
