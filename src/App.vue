@@ -640,12 +640,17 @@ async function selectPackageFile(
       try {
         nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal, {
           assetId: next.assetId,
+          onRangeFallback: (detail) => {
+            setLoadingDetail(`${detail} — ${label}`)
+          },
         })
       } catch (error) {
         if (isAbortError(error) || controller.signal.aborted) throw abortError()
-        throw error
+        packageNwbError.value =
+          error instanceof Error ? error.message : String(error)
+        nextNwb = null
       }
-      if (controller.signal.aborted) {
+      if (nextNwb && controller.signal.aborted) {
         nextNwb.close()
         throw abortError()
       }
@@ -675,7 +680,7 @@ async function selectPackageFile(
     selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
     rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
-    if (!nextNwb && (next.rawNwbUrl || next.rawNwbRelpath)) {
+    if (!nextNwb && (next.rawNwbUrl || next.rawNwbRelpath) && !packageNwbError.value) {
       packageNwbError.value = 'Could not open NWB for waveforms.'
     }
     throwIfAborted(controller.signal)

@@ -20,7 +20,14 @@ import {
 import { mountRangeFile, type RangeFilesystem, type RangeMount } from './nwbRangeMount'
 
 export type NwbRangeRequest =
-  | { id: number; type: 'open'; url: string; cacheKey: string | null }
+  | {
+      id: number
+      type: 'open'
+      url: string
+      cacheKey: string | null
+      /** Known total bytes when CORS hides Content-Range (e.g. DANDI). */
+      fileSize?: number | null
+    }
   | { id: number; type: 'readSweep'; sweepIndex: number }
   | { id: number; type: 'close' }
 
@@ -106,7 +113,9 @@ async function handleOpen(
 
   const blobUrl = await resolveNwbBlobUrl(request.url)
   const vfsPath = `/sanpy-range-${request.id}-${Date.now()}.nwb`
-  const mount = mountRangeFile(filesystem, vfsPath, blobUrl)
+  const mount = mountRangeFile(filesystem, vfsPath, blobUrl, {
+    fileSize: request.fileSize,
+  })
   let file: PackageH5File | null = null
   try {
     file = new H5File(vfsPath, 'r') as unknown as PackageH5File

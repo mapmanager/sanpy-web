@@ -3,6 +3,7 @@
 import type { ResourceFetch } from '../models/traceCollection'
 import { abortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
+import { fetchDandiAssetContentSize } from './nwbDandiUrl'
 import { NwbRangeSession } from './nwbRangeSession'
 import {
   readSweepSamples,
@@ -84,13 +85,17 @@ export class PackageNwbFile {
    * @param url - Absolute NWB URL
    * @param resourceFetch - Fetch implementation (supports folder handles)
    * @param signal - Optional abort signal
-   * @param options.assetId - Optional DANDI asset id for stable cache keys
+   * @param options.assetId - Optional DANDI asset id for cache keys + contentSize
+   * @param options.onRangeFallback - Called before full-file fetch after Range fails
    */
   static async open(
     url: URL,
     resourceFetch: ResourceFetch,
     signal?: AbortSignal,
-    options?: { assetId?: string | null },
+    options?: {
+      assetId?: string | null
+      onRangeFallback?: (detail: string) => void
+    },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
     const key = nwbCacheKey({ assetId: options?.assetId, url: url.href })
@@ -101,15 +106,22 @@ export class PackageNwbFile {
     }
 
     if (url.protocol === 'http:' || url.protocol === 'https:') {
+      const assetId = options?.assetId?.trim() || null
+      const fileSize = assetId ? await fetchDandiAssetContentSize(assetId, signal) : null
+      throwIfAborted(signal)
       try {
-        const session = await NwbRangeSession.open(url.href, key, signal)
+        const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
         throwIfAborted(signal)
         return new PackageNwbFile(session.recording, { kind: 'range', session })
       } catch (error) {
         throwIfAborted(signal)
         if (signal?.aborted) throw abortError()
         // Range unsupported / probe failure → full download once.
+        const reason = error instanceof Error ? error.message : String(error)
         console.warn('NWB Range open failed; falling back to full-file fetch.', error)
+        options?.onRangeFallback?.(
+          `Range unavailable; downloading full NWB (${reason})`,
+        )
       }
     }
 

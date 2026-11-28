@@ -54,11 +54,13 @@ export class NwbRangeSession {
    * @param url - Absolute http(s) NWB URL
    * @param cacheKey - Cache API key for fill-complete write, or null to skip
    * @param signal - Abort open (terminates the Worker)
+   * @param options.fileSize - Known total bytes (skips Content-Range probe)
    */
   static async open(
     url: string,
     cacheKey: string | null,
     signal?: AbortSignal,
+    options?: { fileSize?: number | null },
   ): Promise<NwbRangeSession> {
     throwIfAborted(signal)
     const worker = new Worker(new URL('./nwbRangeWorker.ts', import.meta.url), {
@@ -116,6 +118,7 @@ export class NwbRangeSession {
         type: 'open',
         url,
         cacheKey,
+        fileSize: options?.fileSize ?? null,
       } satisfies NwbRangeRequest)
       const opened = await openPromise
       throwIfAborted(signal)

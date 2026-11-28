@@ -69,13 +69,20 @@ export function parseContentRangeTotal(header: string | null): number | null {
  * @param filesystem - h5wasm FS-like createFile/unlink
  * @param filename - Absolute VFS path (for example ``/remote.nwb``)
  * @param url - Absolute blob URL that accepts Range GETs
+ * @param options.fileSize - Known total bytes (skips Content-Range probe; needed
+ *   when CORS hides ``Content-Range``, e.g. DANDI S3)
  */
 export function mountRangeFile(
   filesystem: RangeFilesystem,
   filename: string,
   url: string,
+  options?: { fileSize?: number | null },
 ): RangeMount {
-  const fileSize = probeFileSize(url)
+  const known = options?.fileSize
+  const fileSize =
+    typeof known === 'number' && Number.isInteger(known) && known > 0
+      ? known
+      : probeFileSize(url)
   const chunks = new Map<number, Uint8Array>()
   let transferred = 0
   const chunkCount = Math.ceil(fileSize / NWB_RANGE_CHUNK)
