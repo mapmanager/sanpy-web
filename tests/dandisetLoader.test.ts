@@ -1,0 +1,43 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadDandiset, parseDandisetInput } from '../src/data/dandisetLoader'
+
+describe('Dandiset catalog', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('preserves leading zeros and explicit versions including public drafts', () => {
+    expect(parseDandisetInput('001261')).toEqual({ id: '001261' })
+    expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/draft/files?location='))
+      .toEqual({ id: '001261', version: 'draft' })
+    expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/0.250917.2023'))
+      .toEqual({ id: '001261', version: '0.250917.2023' })
+  })
+
+  it('keeps asset metadata from the listing and skips non-HDF5 files', async () => {
+    const endpoint = 'https://api.dandiarchive.org/api/dandisets/001261/versions/0.250917.2023/assets/'
+    const fetch = vi.fn(async (url: URL) => Response.json(
+      url.pathname.endsWith('/001261/')
+        ? { embargo_status: 'OPEN', most_recent_published_version: { version: '0.250917.2023' } }
+        : url.searchParams.has('page')
+          ? { next: null, results: [{ asset_id: 'zarr', path: 'other.nwb', blob: null }] }
+          : {
+              next: `${endpoint}?page=2`,
+              results: [{
+                asset_id: 'asset', path: 'sub-CG134/test.nwb', size: 123, blob: 'blob',
+                metadata: {
+                  contentUrl: ['https://dandiarchive.s3.amazonaws.com/blobs/a'],
+                  wasAttributedTo: [{ schemaKey: 'Participant', identifier: 'CG134' }],
+                },
+              }],
+            },
+    ))
+    vi.stubGlobal('fetch', fetch)
+    const catalog = await loadDandiset('001261')
+    expect(catalog.catalogRows).toHaveLength(1)
+    expect(catalog.assets.get('asset')).toMatchObject({
+      row: { size: 123, raw_nwb_url: 'https://dandiarchive.s3.amazonaws.com/blobs/a' },
+      experimentalMetadata: { Subject: 'CG134' },
+    })
+    expect(fetch.mock.calls.slice(1).map(([url]) => url.searchParams.get('metadata')))
+      .toEqual(['true', 'true'])
+  })
+})

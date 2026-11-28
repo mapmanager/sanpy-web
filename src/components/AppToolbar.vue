@@ -11,6 +11,7 @@ defineProps<{
   disabled: boolean
   /** Disables NicePool (false when a package pooled table is available). */
   nicePoolDisabled?: boolean
+  detectionParametersDisabled?: boolean
 }>()
 defineEmits<{ toggleNicePool: []; toggleExperimentalMetadata: []; toggleFileMetadata: []; toggleDetectionParameters: []; toggleAppInformation: [] }>()
 </script>
@@ -19,7 +20,7 @@ defineEmits<{ toggleNicePool: []; toggleExperimentalMetadata: []; toggleFileMeta
   <nav class="app-toolbar" aria-label="Views">
     <button type="button" class="icon-button" :class="{ active: fileMetadataOpen }" :disabled="disabled" aria-label="File metadata" title="File metadata" @click="$emit('toggleFileMetadata')"><File :size="19" aria-hidden="true" /></button>
     <button type="button" class="icon-button" :class="{ active: experimentalMetadataOpen }" :disabled="disabled" aria-label="Experimental metadata" title="Experimental metadata" @click="$emit('toggleExperimentalMetadata')"><Tag :size="19" aria-hidden="true" /></button>
-    <button type="button" class="icon-button" :class="{ active: detectionParametersOpen }" :disabled="disabled" aria-label="Detection parameters" title="Detection parameters" @click="$emit('toggleDetectionParameters')"><SlidersHorizontal :size="19" aria-hidden="true" /></button>
+    <button type="button" class="icon-button" :class="{ active: detectionParametersOpen }" :disabled="disabled || detectionParametersDisabled" aria-label="Detection parameters" title="Detection parameters" @click="$emit('toggleDetectionParameters')"><SlidersHorizontal :size="19" aria-hidden="true" /></button>
     <button
       type="button"
       class="icon-button"

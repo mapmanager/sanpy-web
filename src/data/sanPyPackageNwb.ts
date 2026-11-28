@@ -87,36 +87,53 @@ export class PackageNwbFile {
     options?: {
       assetId?: string | null
       dandisetId?: string | null
+      fileSize?: number
       onDownloadStatus?: (detail: string) => void
       onDownloadUpdate?: (update: NwbDownloadUpdate) => void
     },
   ): Promise<PackageNwbFile> {
-    throwIfAborted(signal)
-    resolvePackageNwbSource(url.href)
-    const key = nwbCacheKey({ assetId: options?.assetId, url: url.href })
-    const cached = await readNwbBytes(key)
-    throwIfAborted(signal)
-    if (cached && cached.byteLength > 0) {
-      const file = await PackageNwbFile.openFromBytes(cached, url.href, signal)
-      options?.onDownloadUpdate?.({ state: 'cached' })
-      return file
-    }
+    const started = performance.now()
+    const elapsed = () => Math.round(performance.now() - started)
+    const assetId = options?.assetId?.trim()
+    let cacheHit = false
+    try {
+      throwIfAborted(signal)
+      resolvePackageNwbSource(url.href)
+      const key = nwbCacheKey({ assetId: options?.assetId, url: url.href })
+      const cached = await readNwbBytes(key)
+      cacheHit = Boolean(cached?.byteLength)
+      throwIfAborted(signal)
+      if (cached && cached.byteLength > 0) {
+        const file = await PackageNwbFile.openFromBytes(cached, url.href, signal)
+        options?.onDownloadUpdate?.({ state: 'cached' })
+        console.info('[NWB open]', { assetId, cacheHit, reader: 'cache', openMs: elapsed() })
+        return file
+      }
 
-    if (!options?.assetId) throw new Error('A DANDI asset ID is required to stream this NWB.')
-    options.onDownloadStatus?.('Opening NWB with byte ranges…')
-    const fileSize = await fetchDandiAssetContentSize(options.assetId, signal, {
-      sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
-    })
-    throwIfAborted(signal)
-    if (!fileSize) throw new Error('Could not determine the DANDI NWB size for streaming.')
-    const assetId = options.assetId.trim()
-    const dandisetId = options.dandisetId?.trim()
-    const archive = url.hostname === 'api.sandbox.dandiarchive.org' ? 'dandi-staging' : 'dandi'
-    const lindi = dandisetId && /^\d{6}$/.test(dandisetId)
-      ? { assetId, url: `https://lindi.neurosift.org/${archive}/dandisets/${dandisetId}/assets/${encodeURIComponent(assetId)}/nwb.lindi.json` }
-      : undefined
-    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize, lindi, onDownloadUpdate: options.onDownloadUpdate })
-    return new PackageNwbFile(session.recording, { kind: 'range', session })
+      if (!options?.assetId) throw new Error('A DANDI asset ID is required to stream this NWB.')
+      options.onDownloadStatus?.('Opening NWB with byte ranges…')
+      const fileSize = options.fileSize ?? await fetchDandiAssetContentSize(options.assetId, signal, {
+        sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
+      })
+      throwIfAborted(signal)
+      if (!fileSize) throw new Error('Could not determine the DANDI NWB size for streaming.')
+      const dandisetId = options.dandisetId?.trim()
+      const archive = url.hostname === 'api.sandbox.dandiarchive.org' ? 'dandi-staging' : 'dandi'
+      const lindi = assetId && dandisetId && /^\d{6}$/.test(dandisetId)
+        ? { assetId, url: `https://lindi.neurosift.org/${archive}/dandisets/${dandisetId}/assets/${encodeURIComponent(assetId)}/nwb.lindi.json` }
+        : undefined
+      const session = await NwbRangeSession.open(url.href, key, signal, { fileSize, lindi, onDownloadUpdate: options.onDownloadUpdate })
+      console.info('[NWB open]', {
+        assetId, cacheHit, reader: session.reader, fallbackReason: session.fallbackReason,
+        firstSweepReadyMs: elapsed(), openBytes: session.openBytes,
+      })
+      return new PackageNwbFile(session.recording, { kind: 'range', session })
+    } catch (error) {
+      if (!signal?.aborted) {
+        console.info('[NWB open]', { assetId, cacheHit, openMs: elapsed(), error: String(error) })
+      }
+      throw error
+    }
   }
 
   /**

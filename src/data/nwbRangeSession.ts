@@ -24,6 +24,8 @@ export class NwbRangeSession {
   readonly recording: PackageNwbRecording
   readonly fileSize: number
   readonly openBytes: number
+  readonly reader: 'lindi' | 'direct-range'
+  readonly fallbackReason?: string
   readonly #worker: Worker
   readonly #pending = new Map<number, Pending>()
   #nextId: number
@@ -34,6 +36,8 @@ export class NwbRangeSession {
     recording: PackageNwbRecording,
     fileSize: number,
     openBytes: number,
+    reader: NwbRangeSession['reader'],
+    fallbackReason: string | undefined,
     nextId: number,
     cacheKey: string | null,
     onDownloadUpdate?: (update: NwbDownloadUpdate) => void,
@@ -42,6 +46,8 @@ export class NwbRangeSession {
     this.recording = recording
     this.fileSize = fileSize
     this.openBytes = openBytes
+    this.reader = reader
+    this.fallbackReason = fallbackReason
     this.#nextId = nextId
     this.#worker.onmessage = (event: MessageEvent<NwbRangeResponse>) => {
       if (this.#closed) return
@@ -154,6 +160,8 @@ export class NwbRangeSession {
         opened.recording,
         opened.fileSize,
         opened.openBytes,
+        opened.reader,
+        opened.fallbackReason,
         nextId,
         cacheKey,
         options?.onDownloadUpdate,

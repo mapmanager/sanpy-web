@@ -39,6 +39,8 @@ export type NwbRangeResponse =
       fileSize: number
       openBytes: number
       availableBytes: number
+      reader: 'lindi' | 'direct-range'
+      fallbackReason?: string
     }
   | {
       id: number
@@ -124,6 +126,7 @@ async function handleOpen(
   try {
     let indexed: Awaited<ReturnType<typeof openLindiIcephys>> | undefined
     let first: PackageNwbSweepSamples | undefined
+    let fallbackReason: string | undefined
     if (request.lindi) {
       try {
         indexed = await openLindiIcephys(
@@ -132,7 +135,8 @@ async function handleOpen(
           fillController.signal,
         )
         first = await indexed.readSweep(0)
-      } catch {
+      } catch (error) {
+        fallbackReason = error instanceof Error ? error.message : String(error)
         indexed = undefined
       }
     }
@@ -168,6 +172,8 @@ async function handleOpen(
       fileSize: mount.fileSize,
       openBytes,
       availableBytes: mount.bytesAvailable(),
+      reader: indexed ? 'lindi' : 'direct-range',
+      fallbackReason,
     })
     void runBackgroundFill(state)
   } catch (error) {

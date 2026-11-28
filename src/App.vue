@@ -28,6 +28,7 @@ import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
 import { loadSampleCatalog, type SanPySample } from './data/sampleCatalog'
+import { dandisetColumns, loadDandiset, type LoadedDandiset } from './data/dandisetLoader'
 import { openSanPyRoot } from './data/collectionEntry'
 import {
   catalogHasAnalysis,
@@ -87,6 +88,10 @@ const samples = ref<SanPySample[]>([])
 const catalogError = ref<string | null>(null)
 const source = ref<LoadedSanPyCollection | null>(null)
 const packageSource = ref<LoadedSanPyPackage | null>(null)
+const dandiset = shallowRef<LoadedDandiset | null>(null)
+const dandisetInput = ref('')
+const selectedDandiAsset = computed(() => dandiset.value?.assets.get(selectedStem.value ?? ''))
+const dandiRowSelectable = () => true
 const packageFile = ref<LoadedSanPyPackageFile | null>(null)
 const packageNwb = shallowRef<PackageNwbFile | null>(null)
 /** Set only after a finished open attempt fails; never during in-flight load. */
@@ -149,10 +154,10 @@ let recordingLoadController: AbortController | null = null
 let viewerLoadController: AbortController | null = null
 let performGeneration = 0
 const mirrorViewport = createViewportMirror()
-const collectionOpen = computed(() => Boolean(source.value || packageSource.value))
-const detailOpen = computed(() => Boolean(recording.value || packageFile.value))
+const collectionOpen = computed(() => Boolean(source.value || packageSource.value || dandiset.value))
+const detailOpen = computed(() => Boolean(recording.value || packageFile.value || selectedDandiAsset.value))
 const panelRecordingName = computed(
-  () => recording.value?.name ?? packageFile.value?.fileName ?? 'Recording',
+  () => recording.value?.name ?? packageFile.value?.fileName ?? String(selectedDandiAsset.value?.row.file ?? 'Recording'),
 )
 const packageSweepCount = computed(() => packageNwb.value?.recording.sweeps.length ?? 0)
 /** Neurosift file URL + ``tab=/acquisition/{responseName}`` for the current sweep. */
@@ -213,6 +218,8 @@ const sweepNumber = computed({
 function packageFileLabel(): string {
   const row = packageFile.value
   if (row?.fileName) return row.fileName
+  const dandiPath = selectedDandiAsset.value?.row.file
+  if (typeof dandiPath === 'string') return dandiPath
   if (selectedStem.value) return selectedStem.value
   return 'file'
 }
@@ -392,6 +399,8 @@ function closePackageNwb(): void {
 }
 
 function clearDetailState(): void {
+  recordingLoadController?.abort()
+  recordingLoadController = null
   selectedId.value = null
   selectedStem.value = null
   recording.value = null
@@ -413,6 +422,7 @@ function clearDetailState(): void {
 }
 
 async function openZarrCollection(next: LoadedSanPyCollection): Promise<void> {
+  dandiset.value = null
   packageSource.value = null
   packageFile.value = null
   source.value = next
@@ -422,6 +432,7 @@ async function openZarrCollection(next: LoadedSanPyCollection): Promise<void> {
 }
 
 async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
+  dandiset.value = null
   source.value = null
   recording.value = null
   recordingPath.value = null
@@ -432,6 +443,23 @@ async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
   const firstAnalyzed = next.catalogRows.find((row) => catalogHasAnalysis(row))
   const stem = typeof firstAnalyzed?.stem === 'string' ? firstAnalyzed.stem : null
   if (stem) await selectPackageFile(stem)
+}
+
+async function openRemoteDandiset(): Promise<void> {
+  await perform(async () => {
+    setLoadingDetail('Loading Dandiset catalog…')
+    const next = await loadDandiset(dandisetInput.value)
+    clearDetailState()
+    closeMetadataPanels()
+    nicePoolOpen.value = false
+    source.value = null
+    packageSource.value = null
+    loadedPackageStems.value = new Set()
+    dandiset.value = next
+    const page = new URL(location.href)
+    page.searchParams.delete('collection')
+    history.replaceState(null, '', page)
+  })
 }
 
 function markPackageStemLoaded(stem: string): void {
@@ -623,33 +651,40 @@ async function selectPackageFile(
   options?: { syncNicePool?: boolean },
 ): Promise<void> {
   const collection = packageSource.value
-  if (!collection) return
+  const remote = dandiset.value
+  if (!collection && !remote) return
+  const asset = remote?.assets.get(stem)
   const syncNicePool = options?.syncNicePool !== false
   recordingLoadController?.abort()
   closePackageNwb()
   const controller = new AbortController()
   recordingLoadController = controller
   selectedStem.value = stem
+  if (asset) {
+    fileMetadata.value = asset.fileMetadata
+    experimentalMetadata.value = asset.experimentalMetadata
+  }
   packageNwbError.value = null
-  const row = collection.catalogRows.find((item) => item.stem === stem)
+  const row = asset?.row ?? collection?.catalogRows.find((item) => item.stem === stem)
   const label = typeof row?.file === 'string' && row.file ? row.file : stem
   await perform(async () => {
     setLoadingDetail(`Loading ${label}…`)
     if (!row) throw new Error(`Unknown catalog stem ${stem}`)
     const signal = controller.signal
-    const analysis = loadSanPyPackageFile(collection, row, signal).then(
+    const analysis = collection ? loadSanPyPackageFile(collection, row, signal).then(
       (file) => ({ file }),
       (error: unknown) => ({ error }),
-    )
+    ) : null
     let nextNwb: PackageNwbFile | null = null
     try {
       const nwbUrl = resolvePackageNwbSource(row.raw_nwb_url)
       if (!nwbUrl) throw new Error('The catalog row has no remote DANDI NWB URL.')
       nextNwb = await PackageNwbFile.open(nwbUrl, signal, {
         assetId: typeof row.asset_id === 'string' ? row.asset_id : null,
+        fileSize: asset && typeof row.size === 'number' ? row.size : undefined,
         dandisetId: row.dandiset_id == null ? null : String(row.dandiset_id).padStart(6, '0'),
         onDownloadUpdate: (update) => {
-          if (!signal.aborted && packageSource.value === collection && selectedStem.value === stem) {
+          if (!signal.aborted && packageSource.value === collection && dandiset.value === remote && selectedStem.value === stem) {
             nwbDownload.value = update
           }
         },
@@ -657,6 +692,11 @@ async function selectPackageFile(
           if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
         },
       })
+      if (asset && nextNwb.recording.mode !== 'current_clamp') {
+        nextNwb.close()
+        nextNwb = null
+        throw new Error('Dandiset mode displays whole-cell current-clamp recordings.')
+      }
     } catch (error) {
       if (isAbortError(error) || signal.aborted) throw abortError()
       packageNwbError.value = error instanceof Error ? error.message : String(error)
@@ -672,7 +712,7 @@ async function selectPackageFile(
     packageFile.value = null
     packageNwb.value = nextNwb
     peaks.value = []
-    overlayDefinitions.value = collection.traceOverlays
+    overlayDefinitions.value = collection?.traceOverlays ?? []
     sweep.value = resolvedFocus.sweepIndex
     selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
@@ -683,7 +723,20 @@ async function selectPackageFile(
       throwIfAborted(signal)
       markPackageStemLoaded(stem)
     }
+    if (asset) {
+      experimentalMetadata.value = asset.experimentalMetadata
+      fileMetadata.value = {
+        ...asset.fileMetadata,
+        ...(nextNwb ? {
+          'Clamp mode': nextNwb.recording.mode,
+          Sweeps: nextNwb.recording.sweeps.length,
+          'Sample rate (Hz)': nextNwb.recording.rateHz,
+        } : {}),
+      }
+      return
+    }
     const result = await analysis
+    if (!result) return
     throwIfAborted(signal)
     if ('error' in result) throw result.error
     const next = result.file
@@ -975,6 +1028,10 @@ void initialize()
         <input v-model="url" type="url" placeholder="https://…/sample.sanpy/" aria-label="Trace collection URL" />
         <button :disabled="loading || !url">Open URL</button>
       </form>
+      <form class="dandiset-form" @submit.prevent="openRemoteDandiset">
+        <input v-model="dandisetInput" placeholder="001261 or DANDI URL" aria-label="Dandiset ID or URL" />
+        <button :disabled="loading || !dandisetInput.trim()">Open Dandiset</button>
+      </form>
       <button :disabled="loading || !directoryPickerSupported()" @click="openFolder">Open local folder</button>
       <label class="theme-switch">
         <Sun class="theme-switch__icon" :class="{ active: !darkTheme }" :size="16" aria-hidden="true" />
@@ -1000,7 +1057,8 @@ void initialize()
       :detection-parameters-open="detectionParametersOpen"
       :app-information-open="appInformationOpen"
       :disabled="!detailOpen"
-      :nice-pool-disabled="!(packageSource || detailOpen)"
+      :nice-pool-disabled="Boolean(dandiset) || !(packageSource || detailOpen)"
+      :detection-parameters-disabled="Boolean(dandiset)"
       @toggle-nice-pool="toggleNicePool"
       @toggle-experimental-metadata="toggleExperimentalMetadata"
       @toggle-file-metadata="toggleFileMetadata"
@@ -1119,12 +1177,14 @@ void initialize()
           </template>
         </section>
       </template>
-      <template v-else-if="packageSource">
+      <template v-else-if="packageSource || dandiset">
         <ResizableSection label="Resize catalog table" :initial-height="220" :maximum-height="600">
           <section class="collection">
+            <h2 v-if="dandiset">Dandiset {{ dandiset.id }} · {{ dandiset.version }}</h2>
             <PackageCatalogTable
-              :rows="packageSource.catalogRows"
-              :columns="packageSource.catalogColumns"
+              :rows="packageSource?.catalogRows ?? dandiset?.catalogRows ?? []"
+              :columns="packageSource?.catalogColumns ?? dandisetColumns"
+              :selectable="dandiset ? dandiRowSelectable : undefined"
               :selected-stem="selectedStem"
               :loaded-stems="loadedPackageStems"
               @select="selectPackageFile"
@@ -1250,7 +1310,7 @@ void initialize()
       <span aria-hidden="true" />
     </div>
     <ResultsPanel
-      v-if="nicePoolOpen && collectionOpen"
+      v-if="nicePoolOpen && collectionOpen && !dandiset"
       :rows="resultsRows"
       :definitions="analysisResultDefinitions"
       :selected-peak-id="selectedPeakId"
@@ -1270,13 +1330,15 @@ void initialize()
       <span>{{ panelRecordingName === 'Recording' && !detailOpen ? 'No recording' : panelRecordingName }}</span>
       <span>Sweep {{ recording || packageNwb ? sweepNumber : '—' }}</span>
       <span>Channel {{ recording ? channel + 1 : '—' }}</span>
-      <span>Peaks {{ peaks.length }}</span>
+      <span v-if="!dandiset">Peaks {{ peaks.length }}</span>
       <span class="app-footer__status" :class="{ error: error }">{{ footerStatus }}</span>
     </footer>
   </div>
 </template>
 
 <style scoped>
+.dandiset-form input { width: min(18vw, 210px); min-width: 0; }
+.dandiset-form button { white-space: nowrap; }
 :deep(tr.disabled) {
   opacity: 0.55;
   cursor: default;

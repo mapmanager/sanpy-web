@@ -13,6 +13,7 @@ const props = defineProps<{
   selectedStem: string | null
   /** Client-only: stems whose NWB has finished loading this session. */
   loadedStems?: ReadonlySet<string>
+  selectable?: (row: CatalogRow) => boolean
 }>()
 const emit = defineEmits<{ select: [stem: string] }>()
 
@@ -72,9 +73,13 @@ function rowStem(row: CatalogRow): string {
   return typeof row.stem === 'string' ? row.stem : ''
 }
 
+function canSelect(row: CatalogRow): boolean {
+  return props.selectable ? props.selectable(row) : catalogHasAnalysis(row)
+}
+
 function onSelect(row: CatalogRow): void {
   const stem = rowStem(row)
-  if (!stem || !catalogHasAnalysis(row)) return
+  if (!stem || !canSelect(row)) return
   emit('select', stem)
 }
 
@@ -131,9 +136,9 @@ watch(() => props.selectedStem, () => {
         <tr
           v-for="(row, index) in sortedRows"
           :key="rowStem(row)"
-          :class="{ selected: rowStem(row) === selectedStem, disabled: !catalogHasAnalysis(row) }"
-          :tabindex="catalogHasAnalysis(row) ? 0 : -1"
-          :aria-disabled="!catalogHasAnalysis(row)"
+          :class="{ selected: rowStem(row) === selectedStem, disabled: !canSelect(row) }"
+          :tabindex="canSelect(row) ? 0 : -1"
+          :aria-disabled="!canSelect(row)"
           @click="onSelect(row)"
           @keydown.enter="onSelect(row)"
         >
