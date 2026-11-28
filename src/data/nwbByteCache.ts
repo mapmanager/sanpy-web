@@ -4,8 +4,7 @@
  * Keys must be ``http:`` / ``https:`` URLs — Chromium ``cache.put`` rejects
  * other schemes (errors were previously swallowed, so nothing was stored).
  *
- * Range Workers may still assemble a full file and write here when fill
- * completes; Mode 1 currently prefers one full-file fetch on cache miss.
+ * The range session writes here once the worker has assembled complete bytes.
  */
 
 const CACHE_NAME = 'sanpy-web-nwb-v2'

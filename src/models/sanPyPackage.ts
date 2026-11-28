@@ -108,7 +108,6 @@ export interface LoadedSanPyPackageFile {
   stem: string
   fileName: string
   hasAnalysis: boolean
-  fileSummary: Record<string, unknown>
   experimentalMetadata: Record<string, unknown>
   fileMetadata: Record<string, unknown>
   spikeParams: Record<string, unknown>

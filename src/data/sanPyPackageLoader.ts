@@ -453,7 +453,6 @@ export async function loadSanPyPackageFile(
       stem,
       fileName,
       hasAnalysis: false,
-      fileSummary: {},
       experimentalMetadata: {},
       fileMetadata: {},
       spikeParams: {},
@@ -468,7 +467,6 @@ export async function loadSanPyPackageFile(
     }
   }
 
-  const summaryPath = requireRelativePath(row.file_summary_json, 'file_summary_json')
   const spikesPath = requireRelativePath(row.all_spikes_csv, 'all_spikes_csv')
   const relativeDir = requireRelativePath(row.relative_dir, 'relative_dir')
   const paramFiles = source.collection.per_file_param_files
@@ -486,8 +484,7 @@ export async function loadSanPyPackageFile(
     'ipfx_spike_params',
   )
 
-  const [fileSummary, experimentalMetadata, fileMetadata, spikeParams, spikes] = await Promise.all([
-    loadJson<Record<string, unknown>>(packageResourceUrl(source.root, summaryPath), source.fetch, signal),
+  const [experimentalMetadata, fileMetadata, spikeParams, spikes] = await Promise.all([
     loadJson<Record<string, unknown>>(packageResourceUrl(source.root, experimentalPath), source.fetch, signal),
     loadJson<Record<string, unknown>>(packageResourceUrl(source.root, fileMetaPath), source.fetch, signal),
     loadJson<Record<string, unknown>>(packageResourceUrl(source.root, spikeParamsPath), source.fetch, signal),
@@ -498,7 +495,6 @@ export async function loadSanPyPackageFile(
     stem,
     fileName,
     hasAnalysis: true,
-    fileSummary,
     experimentalMetadata,
     fileMetadata,
     spikeParams,

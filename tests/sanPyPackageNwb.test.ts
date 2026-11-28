@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PackageNwbFile,
   resolvePackageNwbSource,
   scaleSiToDisplay,
 } from '../src/data/sanPyPackageNwb'
@@ -27,6 +28,13 @@ describe('resolvePackageNwbSource', () => {
     'rejects non-DANDI NWB URLs (%s)',
     (url) => expect(() => resolvePackageNwbSource(url)).toThrow('absolute HTTPS DANDI URL'),
   )
+})
+
+describe('remote NWB open', () => {
+  it('requires an asset ID on a cold open instead of fetching the whole NWB', async () => {
+    const url = new URL('https://dandiarchive.s3.amazonaws.com/blobs/example')
+    await expect(PackageNwbFile.open(url)).rejects.toThrow('asset ID is required')
+  })
 })
 
 describe('package overlay series', () => {

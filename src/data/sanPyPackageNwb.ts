@@ -1,7 +1,7 @@
 /** Browser NWB reader for ``sanpy-package`` icephys files (h5wasm). */
 
-import { abortError, isAbortError, throwIfAborted } from './abortError'
-import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
+import { abortError, throwIfAborted } from './abortError'
+import { nwbCacheKey, readNwbBytes } from './nwbByteCache'
 import { fetchDandiAssetContentSize } from './nwbDandiUrl'
 import { NwbRangeSession } from './nwbRangeSession'
 import {
@@ -55,8 +55,7 @@ type RangeBackend = {
 /**
  * Open an icephys NWB for plotting.
  *
- * Prefer a complete cached file. In development, ?nwbRange=1 enables
- * the experimental Range reader for remote DANDI assets with a known size.
+ * Reuse a complete cached NWB or open a remote DANDI asset progressively.
  */
 export class PackageNwbFile {
   readonly recording: PackageNwbRecording
@@ -99,34 +98,15 @@ export class PackageNwbFile {
       return PackageNwbFile.openFromBytes(cached, url.href, signal)
     }
 
-    if (
-      import.meta.env.DEV &&
-      new URLSearchParams(globalThis.location?.search).get('nwbRange') === '1' &&
-      options?.assetId
-    ) {
-      options.onDownloadStatus?.('Opening NWB with byte ranges…')
-      const fileSize = await fetchDandiAssetContentSize(options.assetId, signal, {
-        sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
-      })
-      throwIfAborted(signal)
-      if (fileSize) {
-        try {
-          const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
-          return new PackageNwbFile(session.recording, { kind: 'range', session })
-        } catch (error) {
-          throwIfAborted(signal)
-          if (isAbortError(error)) throw error
-          console.warn('NWB Range open failed. Falling back to a full download.', error)
-        }
-      }
-    }
-
-    options?.onDownloadStatus?.('Downloading full NWB…')
-
-    const buffer = await fetchFullNwbBytes(url, signal)
+    if (!options?.assetId) throw new Error('A DANDI asset ID is required to stream this NWB.')
+    options.onDownloadStatus?.('Opening NWB with byte ranges…')
+    const fileSize = await fetchDandiAssetContentSize(options.assetId, signal, {
+      sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
+    })
     throwIfAborted(signal)
-    await writeNwbBytes(key, buffer)
-    return PackageNwbFile.openFromBytes(buffer, url.href, signal)
+    if (!fileSize) throw new Error('Could not determine the DANDI NWB size for streaming.')
+    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
+    return new PackageNwbFile(session.recording, { kind: 'range', session })
   }
 
   /**
@@ -226,19 +206,4 @@ export function resolvePackageNwbSource(rawNwbUrl: unknown): URL | null {
       url.hostname === 'api.sandbox.dandiarchive.org')
   ) return url
   throw new Error('raw_nwb_url must be an absolute HTTPS DANDI URL.')
-}
-
-async function fetchFullNwbBytes(
-  url: URL,
-  signal: AbortSignal | undefined,
-): Promise<Uint8Array> {
-  throwIfAborted(signal)
-  const response = await fetch(url, { signal })
-  throwIfAborted(signal)
-  if (!response.ok) {
-    throw new Error(`Could not load NWB ${url.href}: HTTP ${response.status}`)
-  }
-  const buffer = new Uint8Array(await response.arrayBuffer())
-  throwIfAborted(signal)
-  return buffer
 }

@@ -42,8 +42,8 @@ export async function resolveNwbBlobUrl(url: string): Promise<string> {
   const known = resolved.get(url)
   if (known && Date.now() - known.at < LIFETIME_MS) return known.url
   const target = fetch(url, { headers: { Range: 'bytes=0-0' } }).then(async (response) => {
-    await response.arrayBuffer()
-    if (!response.ok && response.status !== 206) {
+    await response.body?.cancel()
+    if (response.status !== 206) {
       throw new Error(`HTTP ${response.status} resolving ${url}`)
     }
     return response.url || url
