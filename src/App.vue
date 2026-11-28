@@ -901,6 +901,11 @@ async function perform(action: () => Promise<void>): Promise<void> {
     }
   }
 }
+const nwbMegabytes = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+})
+
 const footerStatus = computed(() => {
   if (error.value) return `Error: ${error.value}`
   if (packageNwbError.value) return `NWB error: ${packageNwbError.value}`
@@ -909,7 +914,7 @@ const footerStatus = computed(() => {
   const download = nwbDownload.value
   switch (download?.state) {
     case 'downloading':
-      return `Downloading NWB ${download.done.toLocaleString()}/${download.total.toLocaleString()} bytes`
+      return `Downloading NWB ${nwbMegabytes.format(download.done / 1_000_000)} / ${nwbMegabytes.format(download.total / 1_000_000)} MB`
     case 'saving':
       return 'NWB downloaded · Saving to browser cache…'
     case 'cached':
