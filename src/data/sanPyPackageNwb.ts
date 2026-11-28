@@ -1,6 +1,5 @@
 /** Browser NWB reader for ``sanpy-package`` icephys files (h5wasm). */
 
-import type { ResourceFetch } from '../models/traceCollection'
 import { abortError, isAbortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
 import { fetchDandiAssetContentSize } from './nwbDandiUrl'
@@ -13,7 +12,6 @@ import {
   type PackageNwbRecording,
   type PackageNwbSweepSamples,
 } from './packageNwbIcephys'
-import { packageResourceUrl } from './sanPyPackageLoader'
 
 export type {
   PackageClampMode,
@@ -77,17 +75,15 @@ export class PackageNwbFile {
   }
 
   /**
-   * Open an NWB from an absolute URL (local package path or remote DANDI).
+   * Open a remote DANDI NWB or its complete browser-cached copy.
    *
    * @param url - Absolute NWB URL
-   * @param resourceFetch - Fetch implementation (supports folder handles)
    * @param signal - Optional abort signal
    * @param options.assetId - Optional DANDI asset id for stable cache keys
    * @param options.onDownloadStatus - Reports the active transport
    */
   static async open(
     url: URL,
-    resourceFetch: ResourceFetch,
     signal?: AbortSignal,
     options?: {
       assetId?: string | null
@@ -95,6 +91,7 @@ export class PackageNwbFile {
     },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
+    resolvePackageNwbSource(url.href)
     const key = nwbCacheKey({ assetId: options?.assetId, url: url.href })
     const cached = await readNwbBytes(key)
     throwIfAborted(signal)
@@ -105,12 +102,12 @@ export class PackageNwbFile {
     if (
       import.meta.env.DEV &&
       new URLSearchParams(globalThis.location?.search).get('nwbRange') === '1' &&
-      options?.assetId &&
-      (url.hostname === 'dandiarchive.s3.amazonaws.com' ||
-        url.hostname === 'api.dandiarchive.org')
+      options?.assetId
     ) {
       options.onDownloadStatus?.('Opening NWB with byte ranges…')
-      const fileSize = await fetchDandiAssetContentSize(options.assetId, signal)
+      const fileSize = await fetchDandiAssetContentSize(options.assetId, signal, {
+        sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
+      })
       throwIfAborted(signal)
       if (fileSize) {
         try {
@@ -126,7 +123,7 @@ export class PackageNwbFile {
 
     options?.onDownloadStatus?.('Downloading full NWB…')
 
-    const buffer = await fetchFullNwbBytes(url, resourceFetch, signal)
+    const buffer = await fetchFullNwbBytes(url, signal)
     throwIfAborted(signal)
     await writeNwbBytes(key, buffer)
     return PackageNwbFile.openFromBytes(buffer, url.href, signal)
@@ -218,54 +215,25 @@ export class PackageNwbFile {
   }
 }
 
-/** Resolve catalog ``raw_nwb_relpath`` (may include ``..``) against the package root. */
-export function resolvePackageNwbUrl(packageRoot: URL, rawNwbRelpath: string): URL {
-  if (!rawNwbRelpath || rawNwbRelpath.startsWith('/') || rawNwbRelpath.includes('\\')) {
-    throw new Error(`Invalid raw_nwb_relpath: ${JSON.stringify(rawNwbRelpath)}`)
-  }
-  return packageResourceUrl(packageRoot, rawNwbRelpath)
-}
-
-/**
- * Resolve the NWB open URL from catalog columns.
- *
- * Prefers absolute ``raw_nwb_url`` (Mode 1 remote DANDI). Falls back to
- * package-relative ``raw_nwb_relpath``.
- *
- * @param packageRoot - URL of the ``sanpy/`` package root
- * @param options.rawNwbUrl - Absolute https URL when present
- * @param options.rawNwbRelpath - Package-relative path when present
- */
-export function resolvePackageNwbSource(
-  packageRoot: URL,
-  options: { rawNwbUrl?: string | null; rawNwbRelpath?: string | null },
-): URL | null {
-  const absolute = options.rawNwbUrl?.trim()
-  if (absolute) {
-    try {
-      const url = new URL(absolute)
-      if (url.protocol === 'http:' || url.protocol === 'https:') {
-        return url
-      }
-    } catch {
-      throw new Error(`Invalid raw_nwb_url: ${JSON.stringify(absolute)}`)
-    }
-    throw new Error(`raw_nwb_url must be http(s): ${JSON.stringify(absolute)}`)
-  }
-  const rel = options.rawNwbRelpath?.trim()
-  if (rel) {
-    return resolvePackageNwbUrl(packageRoot, rel)
-  }
-  return null
+/** Resolve the catalog's absolute DANDI NWB URL. */
+export function resolvePackageNwbSource(rawNwbUrl: unknown): URL | null {
+  if (typeof rawNwbUrl !== 'string' || !rawNwbUrl.trim()) return null
+  const url = URL.canParse(rawNwbUrl) ? new URL(rawNwbUrl) : null
+  if (
+    url?.protocol === 'https:' &&
+    (url.hostname === 'dandiarchive.s3.amazonaws.com' ||
+      url.hostname === 'api.dandiarchive.org' ||
+      url.hostname === 'api.sandbox.dandiarchive.org')
+  ) return url
+  throw new Error('raw_nwb_url must be an absolute HTTPS DANDI URL.')
 }
 
 async function fetchFullNwbBytes(
   url: URL,
-  resourceFetch: ResourceFetch,
   signal: AbortSignal | undefined,
 ): Promise<Uint8Array> {
   throwIfAborted(signal)
-  const response = await resourceFetch(url, signal ? { signal } : undefined)
+  const response = await fetch(url, { signal })
   throwIfAborted(signal)
   if (!response.ok) {
     throw new Error(`Could not load NWB ${url.href}: HTTP ${response.status}`)

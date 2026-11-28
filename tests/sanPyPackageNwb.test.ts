@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   resolvePackageNwbSource,
-  resolvePackageNwbUrl,
   scaleSiToDisplay,
 } from '../src/data/sanPyPackageNwb'
 import { overlaySeries } from '../src/data/traceOverlays'
@@ -18,40 +17,16 @@ describe('scaleSiToDisplay', () => {
   })
 })
 
-describe('resolvePackageNwbUrl', () => {
-  it('resolves mirrored paths that leave sanpy/', () => {
-    const url = resolvePackageNwbUrl(
-      new URL('https://example.test/dataset/sanpy/'),
-      '../sub-CG/file.nwb',
-    )
-    expect(url.href).toBe('https://example.test/dataset/sub-CG/file.nwb')
-  })
-
-  it('encodes # in subject paths so it is not a URL fragment', () => {
-    const url = resolvePackageNwbUrl(
-      new URL('https://example.test/dataset/sanpy/'),
-      '../sub-M#19-29511/sub-M#19-29511_obj-1nl2qam_icephys.nwb',
-    )
-    expect(url.pathname).toContain('sub-M%2319-29511')
-    expect(url.hash).toBe('')
-  })
-})
-
 describe('resolvePackageNwbSource', () => {
-  it('prefers absolute raw_nwb_url over relative path', () => {
-    const url = resolvePackageNwbSource(new URL('https://example.test/dataset/sanpy/'), {
-      rawNwbUrl: 'https://api.dandiarchive.org/api/assets/abc/download/',
-      rawNwbRelpath: '../sub-CG/file.nwb',
-    })
-    expect(url?.href).toBe('https://api.dandiarchive.org/api/assets/abc/download/')
+  it('accepts remote DANDI URLs', () => {
+    const url = 'https://api.dandiarchive.org/api/assets/abc/download/'
+    expect(resolvePackageNwbSource(url)?.href).toBe(url)
   })
 
-  it('falls back to package-relative raw_nwb_relpath', () => {
-    const url = resolvePackageNwbSource(new URL('https://example.test/dataset/sanpy/'), {
-      rawNwbRelpath: '../sub-CG/file.nwb',
-    })
-    expect(url?.href).toBe('https://example.test/dataset/sub-CG/file.nwb')
-  })
+  it.each(['../sub-CG/file.nwb', 'file:///tmp/file.nwb', 'https://example.test/file.nwb'])(
+    'rejects non-DANDI NWB URLs (%s)',
+    (url) => expect(() => resolvePackageNwbSource(url)).toThrow('absolute HTTPS DANDI URL'),
+  )
 })
 
 describe('package overlay series', () => {

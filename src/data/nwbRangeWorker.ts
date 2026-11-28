@@ -1,15 +1,13 @@
 /**
  * Worker: h5wasm icephys open over HTTP Range + background chunk fill.
  *
- * Sync Range I/O stays off the page thread. When fill completes, full bytes are
- * written to the Cache API under the open ``cacheKey`` (no mid-session backend
- * swap — this Worker remains the live reader until close).
+ * Sync Range I/O stays off the page thread. The session owns persistence of
+ * complete bytes so closing the worker cannot interrupt an active cache write.
  */
 
 import { FS, File as H5File, ready } from 'h5wasm'
 
 import { resolveNwbBlobUrl } from './nwbDandiUrl'
-import { writeNwbBytes } from './nwbByteCache'
 import {
   readSweepSamples,
   recordingFromHandle,
@@ -24,7 +22,6 @@ export type NwbRangeRequest =
       id: number
       type: 'open'
       url: string
-      cacheKey: string | null
       /** Known total bytes when CORS hides Content-Range (e.g. DANDI). */
       fileSize?: number | null
     }
@@ -49,7 +46,7 @@ export type NwbRangeResponse =
     }
   | { id: number; ok: true; type: 'close' }
   | { id: number; ok: false; error: string }
-  | { type: 'fillComplete'; cacheKey: string; fileSize: number }
+  | { type: 'fillComplete'; bytes: Uint8Array<ArrayBuffer> }
 
 interface WorkerFilesystem extends RangeFilesystem {
   // h5wasm FS shape used for createFile / unlink only
@@ -59,7 +56,6 @@ interface SessionState {
   file: PackageH5File
   mount: RangeMount
   recording: PackageNwbRecording
-  cacheKey: string | null
   sweepCache: Map<number, PackageNwbSweepSamples>
   fillController: AbortController
 }
@@ -125,7 +121,6 @@ async function handleOpen(
       file,
       mount,
       recording,
-      cacheKey: request.cacheKey,
       sweepCache: new Map(),
       fillController,
     }
@@ -196,12 +191,7 @@ async function runBackgroundFill(state: SessionState): Promise<void> {
     if (state.fillController.signal.aborted || session !== state) return
     if (!state.mount.isComplete()) return
     const bytes = state.mount.assembleBytes()
-    if (state.cacheKey) {
-      await writeNwbBytes(state.cacheKey, bytes)
-      if (session === state) {
-        post({ type: 'fillComplete', cacheKey: state.cacheKey, fileSize: bytes.byteLength })
-      }
-    }
+    post({ type: 'fillComplete', bytes }, [bytes.buffer])
   } catch {
     // Fill errors must not tear down a live plot session.
   }

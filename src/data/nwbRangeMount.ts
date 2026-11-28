@@ -7,8 +7,9 @@
  * assembled bytes can be written to the Cache API (main or Worker).
  */
 
-/** Initial block size for the direct HDF5 trial, matching Neurosift's default. */
+/** Block size for synchronous HDF5 reads. */
 export const NWB_RANGE_CHUNK = 100 * 1024
+const FILL_BATCH_BLOCKS = 10
 
 export interface RangeFilesystem {
   createFile(
@@ -45,7 +46,7 @@ export interface RangeMount {
   /** Fetch missing chunks with ``fetch`` until complete or aborted. */
   fillRemaining: (signal?: AbortSignal) => Promise<void>
   /** Assemble a contiguous copy when {@link isComplete}. */
-  assembleBytes: () => Uint8Array
+  assembleBytes: () => Uint8Array<ArrayBuffer>
   close: () => void
 }
 
@@ -94,7 +95,7 @@ export function mountRangeFile(
   node.contents = {
     length: fileSize,
     get(index: number): number {
-      const chunk = loadSync(index / NWB_RANGE_CHUNK | 0)
+      const chunk = loadSync(Math.floor(index / NWB_RANGE_CHUNK))
       return chunk[index % NWB_RANGE_CHUNK] ?? 0
     },
   }
@@ -112,7 +113,7 @@ export function mountRangeFile(
       let copied = 0
       let cursor = position
       while (cursor < end) {
-        const chunk = loadSync(cursor / NWB_RANGE_CHUNK | 0)
+        const chunk = loadSync(Math.floor(cursor / NWB_RANGE_CHUNK))
         const start = cursor % NWB_RANGE_CHUNK
         const count = Math.min(chunk.length - start, end - cursor)
         buffer.set(chunk.subarray(start, start + count), offset + copied)
@@ -149,21 +150,29 @@ export function mountRangeFile(
   }
 
   async function fillRemaining(signal?: AbortSignal): Promise<void> {
-    for (let index = 0; index < chunkCount; index += 1) {
+    let index = 0
+    while (index < chunkCount && !signal?.aborted) {
+      if (chunks.has(index)) {
+        index += 1
+        continue
+      }
+      const first = index
+      const limit = Math.min(first + FILL_BATCH_BLOCKS, chunkCount)
+      while (index < limit && !chunks.has(index)) index += 1
+      const start = first * NWB_RANGE_CHUNK
+      const end = Math.min(index * NWB_RANGE_CHUNK, fileSize) - 1
+      const batch = await readRangeAsync(url, start, end, signal)
       if (signal?.aborted) return
-      if (chunks.has(index)) continue
-      const start = index * NWB_RANGE_CHUNK
-      const end = Math.min(start + NWB_RANGE_CHUNK, fileSize) - 1
-      const chunk = await readRangeAsync(url, start, end, signal)
-      if (signal?.aborted) return
-      if (!chunks.has(index)) {
-        chunks.set(index, chunk)
-        transferred += chunk.byteLength
+      transferred += batch.byteLength
+      for (let block = first; block < index; block += 1) {
+        if (chunks.has(block)) continue
+        const offset = (block - first) * NWB_RANGE_CHUNK
+        chunks.set(block, batch.subarray(offset, offset + NWB_RANGE_CHUNK))
       }
     }
   }
 
-  function assembleBytes(): Uint8Array {
+  function assembleBytes(): Uint8Array<ArrayBuffer> {
     if (chunks.size < chunkCount) {
       throw new Error('Cannot assemble NWB bytes before Range fill completes.')
     }
@@ -216,7 +225,8 @@ async function readRangeAsync(
     headers: { Range: `bytes=${start}-${end}` },
     signal,
   })
-  if (!response.ok && response.status !== 206) {
+  if (response.status !== 206) {
+    await response.body?.cancel()
     throw new Error(`Range fetch failed (${response.status}).`)
   }
   const buffer = new Uint8Array(await response.arrayBuffer())

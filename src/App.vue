@@ -458,7 +458,11 @@ async function openUrl(): Promise<void> {
   await perform(async () => {
     await openRoot(url.value)
     const href = source.value?.root.href ?? packageSource.value?.root.href
-    if (href) history.replaceState(null, '', `?collection=${encodeURIComponent(href)}`)
+    if (href) {
+      const page = new URL(location.href)
+      page.searchParams.set('collection', href)
+      history.replaceState(null, '', page)
+    }
   })
 }
 
@@ -472,7 +476,9 @@ async function openFolder(): Promise<void> {
     const handle = await pickTraceCollection()
     const root = new URL(`https://local.sanpy/${encodeURIComponent(handle.name)}/`)
     await openRoot(root, createDirectoryFetch(handle, root))
-    history.replaceState(null, '', location.pathname)
+    const page = new URL(location.href)
+    page.searchParams.delete('collection')
+    history.replaceState(null, '', page)
   })
 }
 
@@ -627,36 +633,26 @@ async function selectPackageFile(
   await perform(async () => {
     setLoadingDetail(`Loading ${label}…`)
     if (!row) throw new Error(`Unknown catalog stem ${stem}`)
-    const next = await loadSanPyPackageFile(collection, row, controller.signal)
-    throwIfAborted(controller.signal)
-    setLoadingDetail(`Loading ${label}…`)
+    const signal = controller.signal
+    const analysis = loadSanPyPackageFile(collection, row, signal).then(
+      (file) => ({ file }),
+      (error: unknown) => ({ error }),
+    )
     let nextNwb: PackageNwbFile | null = null
-    const nwbUrl = resolvePackageNwbSource(collection.root, {
-      rawNwbUrl: next.rawNwbUrl,
-      rawNwbRelpath: next.rawNwbRelpath,
-    })
-    if (nwbUrl) {
-      setLoadingDetail(`Loading ${label} NWB…`)
-      try {
-        nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal, {
-          assetId: next.assetId,
-          onDownloadStatus: (detail) => {
-            setLoadingDetail(`${detail} — ${label}`)
-          },
-        })
-      } catch (error) {
-        if (isAbortError(error) || controller.signal.aborted) throw abortError()
-        packageNwbError.value =
-          error instanceof Error ? error.message : String(error)
-        nextNwb = null
-      }
-      if (nextNwb && controller.signal.aborted) {
-        nextNwb.close()
-        throw abortError()
-      }
+    try {
+      const nwbUrl = resolvePackageNwbSource(row.raw_nwb_url)
+      if (!nwbUrl) throw new Error('The catalog row has no remote DANDI NWB URL.')
+      nextNwb = await PackageNwbFile.open(nwbUrl, signal, {
+        assetId: typeof row.asset_id === 'string' ? row.asset_id : null,
+        onDownloadStatus: (detail) => {
+          if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
+        },
+      })
+    } catch (error) {
+      if (isAbortError(error) || signal.aborted) throw abortError()
+      packageNwbError.value = error instanceof Error ? error.message : String(error)
     }
-    throwIfAborted(controller.signal)
-    if (selectedStem.value !== stem) {
+    if (signal.aborted || selectedStem.value !== stem) {
       nextNwb?.close()
       throw abortError()
     }
@@ -664,8 +660,25 @@ async function selectPackageFile(
       focus ?? { stem, sweepIndex: null, spikeNumber: null },
       nextNwb?.recording.sweeps.length ?? 0,
     )
-    packageFile.value = next
+    packageFile.value = null
     packageNwb.value = nextNwb
+    peaks.value = []
+    overlayDefinitions.value = collection.traceOverlays
+    sweep.value = resolvedFocus.sweepIndex
+    selectedPeakId.value = resolvedFocus.spikeNumber
+    channel.value = 0
+    rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
+    if (nextNwb) {
+      setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
+      await reloadPackageOrZarrViewer(holdXAxis.value)
+      throwIfAborted(signal)
+      markPackageStemLoaded(stem)
+    }
+    const result = await analysis
+    throwIfAborted(signal)
+    if ('error' in result) throw result.error
+    const next = result.file
+    packageFile.value = next
     peaks.value = next.spikes
     experimentalMetadata.value = next.experimentalMetadata
     experimentalMetadataDefinitions.value = next.experimentalMetadataDefinitions
@@ -673,20 +686,10 @@ async function selectPackageFile(
     fileMetadataDefinitions.value = next.fileMetadataDefinitions
     detectionParameters.value = next.spikeParams
     detectionParameterDefinitions.value = next.spikeParamsDefinitions
-    overlayDefinitions.value = collection.traceOverlays
-    sweep.value = resolvedFocus.sweepIndex
-    selectedPeakId.value = resolvedFocus.spikeNumber
-    channel.value = 0
-    rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
-    if (!nextNwb && (next.rawNwbUrl || next.rawNwbRelpath) && !packageNwbError.value) {
-      packageNwbError.value = 'Could not open NWB for waveforms.'
-    }
-    throwIfAborted(controller.signal)
-    if (selectedStem.value !== stem) throw abortError()
-    setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
-    await reloadPackageOrZarrViewer(holdXAxis.value)
-    throwIfAborted(controller.signal)
-    if (nextNwb && selectedStem.value === stem) markPackageStemLoaded(stem)
+    viewer.value?.setOverlays({
+      scatterSeries: scatterSeries(),
+      selectedPointId: defaultOverlayPointId(selectedPeakId.value),
+    })
     if (syncNicePool) {
       syncNicePoolFromMainGui(resolvedFocus.spikeNumber ? 'spike' : 'file')
     }
@@ -789,7 +792,7 @@ function configureViewer(widget: ViewerApi | null): void {
 
 watch(viewer, async (widget) => {
   configureViewer(widget)
-  if (widget && packageNwb.value) await reloadPackageOrZarrViewer(false)
+  if (widget && packageNwb.value && !viewerLoadController) await reloadPackageOrZarrViewer(false)
 })
 watch(derivativeViewer, configureViewer)
 watch(theme, async (value) => {
@@ -1101,7 +1104,7 @@ void initialize()
             />
           </section>
         </ResizableSection>
-        <section v-if="packageFile" class="recording">
+        <section v-if="packageFile || packageNwb || packageNwbError" class="recording">
           <header v-if="packageNwb" class="recording-header">
             <div class="sweep-control">
               <span>Sweep</span>
@@ -1160,7 +1163,7 @@ void initialize()
               </a>
             </div>
           </header>
-          <p v-if="!packageFile.hasAnalysis" class="empty">No ipfx analysis for this mirrored file.</p>
+          <p v-if="packageFile && !packageFile.hasAnalysis" class="empty">No ipfx analysis for this mirrored file.</p>
           <template v-if="packageNwb">
             <ResizableSection label="Resize recorded signal" :initial-height="220" :maximum-height="900">
               <SignalViewerWidget

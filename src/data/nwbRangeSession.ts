@@ -3,6 +3,7 @@
  */
 
 import { abortError, isAbortError, throwIfAborted } from './abortError'
+import { writeNwbBytes } from './nwbByteCache'
 import type { PackageNwbRecording, PackageNwbSweepSamples } from './packageNwbIcephys'
 import type { NwbRangeRequest, NwbRangeResponse } from './nwbRangeWorker'
 
@@ -29,6 +30,7 @@ export class NwbRangeSession {
     fileSize: number,
     openBytes: number,
     nextId: number,
+    cacheKey: string | null,
   ) {
     this.#worker = worker
     this.recording = recording
@@ -36,7 +38,12 @@ export class NwbRangeSession {
     this.openBytes = openBytes
     this.#nextId = nextId
     this.#worker.onmessage = (event: MessageEvent<NwbRangeResponse>) => {
-      this.#onMessage(event.data)
+      const data = event.data
+      if ('type' in data && data.type === 'fillComplete') {
+        if (cacheKey) void writeNwbBytes(cacheKey, data.bytes)
+        return
+      }
+      this.#onMessage(data)
     }
     this.#worker.onerror = (event) => {
       this.#rejectAll(new Error(event.message || 'NWB Range Worker failed.'))
@@ -117,7 +124,6 @@ export class NwbRangeSession {
         id: openId,
         type: 'open',
         url,
-        cacheKey,
         fileSize: options?.fileSize ?? null,
       } satisfies NwbRangeRequest)
       const opened = await openPromise
@@ -130,6 +136,7 @@ export class NwbRangeSession {
         opened.fileSize,
         opened.openBytes,
         nextId,
+        cacheKey,
       )
     } catch (error) {
       signal?.removeEventListener('abort', onAbort)
