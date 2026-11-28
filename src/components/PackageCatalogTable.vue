@@ -62,9 +62,15 @@ function ariaSort(column: CatalogColumnSpec): 'ascending' | 'descending' | 'none
   return sortDirection.value === 'asc' ? 'ascending' : 'descending'
 }
 
+const megabytes = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+})
+
 function cellText(row: CatalogRow, column: CatalogColumnSpec): string {
   const value = row[column.name]
   if (value === null || value === undefined || value === '') return '—'
+  if (column.format === 'megabytes' && typeof value === 'number') return megabytes.format(value / 1_000_000)
   if (typeof value === 'boolean') return value ? 'yes' : 'no'
   return String(value)
 }

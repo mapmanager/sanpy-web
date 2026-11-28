@@ -71,6 +71,7 @@ export interface CatalogColumnSpec {
   name: string
   title: string
   role: CatalogXTableRole
+  format?: 'megabytes'
 }
 
 export type CatalogRow = Record<string, string | number | boolean | null>

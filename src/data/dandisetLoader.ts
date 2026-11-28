@@ -8,6 +8,7 @@ type AssetMetadata = {
   contentUrl?: string[]
   encodingFormat?: string
   measurementTechnique?: Named[]
+  variableMeasured?: { value?: string }[]
   wasAttributedTo?: {
     schemaKey?: string; identifier?: string; species?: Named; sex?: Named; age?: { value?: string }
   }[]
@@ -31,7 +32,14 @@ export interface LoadedDandiset {
 
 export const dandisetColumns: CatalogColumnSpec[] = [
   { name: 'file', title: 'File path', role: 'display' },
-  { name: 'size', title: 'Size (bytes)', role: 'display' },
+  { name: 'size', title: 'Size (MB)', role: 'display', format: 'megabytes' },
+  { name: 'subject', title: 'Subject', role: 'display' },
+  { name: 'species', title: 'Species', role: 'display' },
+  { name: 'sex', title: 'Sex', role: 'display' },
+  { name: 'age', title: 'Age', role: 'display' },
+  { name: 'recording_mode', title: 'Recording mode', role: 'display' },
+  { name: 'sweeps', title: 'Sweeps', role: 'display' },
+  { name: 'sample_rate', title: 'Sample rate (Hz)', role: 'display' },
 ]
 
 export function parseDandisetInput(input: string): { id: string; version?: string } {
@@ -75,13 +83,28 @@ export async function loadDandiset(input: string, signal?: AbortSignal): Promise
     } = await getJson(page, signal)
     for (const { asset_id, path, size, blob, metadata } of result.results) {
       if (!blob || !path.toLowerCase().endsWith('.nwb')) continue
+      const downloadUrl = new URL(`/api/assets/${encodeURIComponent(asset_id)}/download/`, API).href
+      const neurosiftUrl = new URL('https://neurosift.app/nwb')
+      neurosiftUrl.search = new URLSearchParams({ url: downloadUrl, dandisetId: id, dandisetVersion: version }).toString()
       const url = metadata?.contentUrl?.find((value) =>
         URL.canParse(value) && new URL(value).origin === 'https://dandiarchive.s3.amazonaws.com',
-      ) ?? new URL(`assets/${asset_id}/download/`, new URL('/api/', API)).href
+      ) ?? downloadUrl
       const participant = metadata?.wasAttributedTo?.find((item) => item.schemaKey === 'Participant')
       const session = metadata?.wasGeneratedBy?.find((item) => item.schemaKey === 'Session')
+      const types = new Set(metadata?.variableMeasured?.map(({ value }) => value))
+      const currentClamp = types.has('CurrentClampSeries') || types.has('IZeroClampSeries')
+      const voltageClamp = types.has('VoltageClampSeries')
+      const recordingMode = currentClamp === voltageClamp ? null : currentClamp ? 'Current clamp' : 'Voltage clamp'
       assets.set(asset_id, {
-        row: { stem: asset_id, file: path, size, asset_id, dandiset_id: id, raw_nwb_url: url },
+        row: {
+          stem: asset_id, file: path, size, asset_id, dandiset_id: id, raw_nwb_url: url,
+          neurosift_url: neurosiftUrl.href,
+          subject: participant?.identifier ?? null,
+          species: participant?.species?.name ?? null,
+          sex: participant?.sex?.name ?? null,
+          age: participant?.age?.value ?? null,
+          recording_mode: recordingMode, sweeps: null, sample_rate: null,
+        },
         fileMetadata: {
           Path: path, 'Asset ID': asset_id, Dandiset: id, Version: version, 'Size (bytes)': size,
           Format: metadata?.encodingFormat,

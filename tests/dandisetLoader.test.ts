@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { neurosiftSweepUrl } from '../src/data/neurosiftLinks'
 import { loadDandiset, parseDandisetInput } from '../src/data/dandisetLoader'
 
 describe('Dandiset catalog', () => {
@@ -25,7 +26,11 @@ describe('Dandiset catalog', () => {
                 asset_id: 'asset', path: 'sub-CG134/test.nwb', size: 123, blob: 'blob',
                 metadata: {
                   contentUrl: ['https://dandiarchive.s3.amazonaws.com/blobs/a'],
-                  wasAttributedTo: [{ schemaKey: 'Participant', identifier: 'CG134' }],
+                  wasAttributedTo: [{
+                    schemaKey: 'Participant', identifier: 'CG134',
+                    species: { name: 'House mouse' }, sex: { name: 'Female' }, age: { value: 'P6W' },
+                  }],
+                  variableMeasured: [{ value: 'CurrentClampSeries' }],
                 },
               }],
             },
@@ -34,9 +39,22 @@ describe('Dandiset catalog', () => {
     const catalog = await loadDandiset('001261')
     expect(catalog.catalogRows).toHaveLength(1)
     expect(catalog.assets.get('asset')).toMatchObject({
-      row: { size: 123, raw_nwb_url: 'https://dandiarchive.s3.amazonaws.com/blobs/a' },
+      row: {
+        size: 123, raw_nwb_url: 'https://dandiarchive.s3.amazonaws.com/blobs/a',
+        subject: 'CG134', species: 'House mouse', sex: 'Female', age: 'P6W',
+        recording_mode: 'Current clamp', sweeps: null, sample_rate: null,
+      },
       experimentalMetadata: { Subject: 'CG134' },
     })
+    const fileLink = new URL(String(catalog.catalogRows[0]?.neurosift_url))
+    expect(fileLink.origin + fileLink.pathname).toBe('https://neurosift.app/nwb')
+    expect(Object.fromEntries(fileLink.searchParams)).toEqual({
+      url: 'https://api.dandiarchive.org/api/assets/asset/download/',
+      dandisetId: '001261',
+      dandisetVersion: '0.250917.2023',
+    })
+    const sweepLink = new URL(neurosiftSweepUrl(fileLink.href, 'response 001')!)
+    expect(sweepLink.searchParams.get('tab')).toBe('/acquisition/response 001')
     expect(fetch.mock.calls.slice(1).map(([url]) => url.searchParams.get('metadata')))
       .toEqual(['true', 'true'])
   })

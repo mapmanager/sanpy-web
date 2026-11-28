@@ -84,7 +84,7 @@ const OTHER_SWEEP_COLOR = 'rgba(98, 217, 255, 0.28)'
 
 const source = ref<LoadedSanPyCollection | null>(null)
 const packageSource = ref<LoadedSanPyPackage | null>(null)
-const dandiset = shallowRef<LoadedDandiset | null>(null)
+const dandiset = ref<LoadedDandiset | null>(null)
 const dandisetInput = ref('')
 const selectedDandiAsset = computed(() => dandiset.value?.assets.get(selectedStem.value ?? ''))
 const dandiRowSelectable = () => true
@@ -157,14 +157,15 @@ const panelRecordingName = computed(
 )
 const packageSweepCount = computed(() => packageNwb.value?.recording.sweeps.length ?? 0)
 /** Neurosift file URL + ``tab=/acquisition/{responseName}`` for the current sweep. */
+const packageFileNeurosiftUrl = computed(() =>
+  catalogNeurosiftUrl(packageFile.value?.neurosiftUrl ?? selectedDandiAsset.value?.row.neurosift_url),
+)
 const packageSweepNeurosiftUrl = computed(() => {
-  const fileUrl = packageFile.value?.neurosiftUrl
+  const fileUrl = packageFileNeurosiftUrl.value
   const responseName = packageNwb.value?.recording.sweeps[sweep.value]?.responseName
   if (!fileUrl || !responseName) return null
   return neurosiftSweepUrl(fileUrl, responseName)
 })
-/** File-level Neurosift URL for the selected catalog row (toolbar fallback). */
-const packageFileNeurosiftUrl = computed(() => catalogNeurosiftUrl(packageFile.value?.neurosiftUrl))
 const niceRows = computed<NicePoolRow[]>(() => nicePoolRows(peaks.value))
 const activePackageTable = computed<LoadedSanPyPackageTable | null>(() => {
   if (!packageSource.value || !packageNicePoolTableId.value) return null
@@ -684,6 +685,11 @@ async function selectPackageFile(
       markPackageStemLoaded(stem)
     }
     if (asset) {
+      if (nextNwb) {
+        asset.row.recording_mode = 'Current clamp'
+        asset.row.sweeps = nextNwb.recording.sweeps.length
+        asset.row.sample_rate = nextNwb.recording.rateHz
+      }
       experimentalMetadata.value = asset.experimentalMetadata
       fileMetadata.value = {
         ...asset.fileMetadata,
