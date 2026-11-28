@@ -13,7 +13,7 @@ import { openSanPyRoot } from '../src/data/collectionEntry'
 const collection = {
   format: 'sanpy-package',
   version: '3',
-  producer: { name: 'sanpy/scripts/ipfx', entry: 'run_file_summary.py' },
+  producer: { name: 'acqstore-dandi-export', entry: 'acqstore_dandi_export.cli' },
   package_root: 'sanpy',
   path_base: 'sanpy',
   catalog_csv: 'catalog.csv',
@@ -28,20 +28,28 @@ const collection = {
     experimental_metadata: 'schemas/experimental_metadata.schema.json',
     file_metadata: 'schemas/file_metadata.schema.json',
   },
-  all_spikes: {
-    columns: 'nicepool_tables/all_spikes.columns.json',
-    dataset: 'nicepool_tables/all_spikes.dataset.json',
-    nicepool_state: 'nicepool_tables/all_spikes.nicepool_state.json',
-    nicepool_presets: 'nicepool_tables/all_spikes.nicepool_presets.json',
-    pooled_csv: 'nicepool_tables/all_spikes_pooled.csv',
-  },
-  file_summary: {
-    columns: 'nicepool_tables/file_summary.columns.json',
-    dataset: 'nicepool_tables/file_summary.dataset.json',
-    nicepool_state: 'nicepool_tables/file_summary.nicepool_state.json',
-    nicepool_presets: 'nicepool_tables/file_summary.nicepool_presets.json',
-    pooled_csv: 'nicepool_tables/file_summary_pooled.csv',
-  },
+  nicepool_tables: [
+    {
+      id: 'all_spikes',
+      label: 'All spikes',
+      selection: 'spike',
+      columns: 'nicepool_tables/all_spikes.columns.json',
+      dataset: 'nicepool_tables/all_spikes.dataset.json',
+      nicepool_state: 'nicepool_tables/all_spikes.nicepool_state.json',
+      nicepool_presets: 'nicepool_tables/all_spikes.nicepool_presets.json',
+      pooled_csv: 'nicepool_tables/all_spikes_pooled.csv',
+    },
+    {
+      id: 'file_summary',
+      label: 'File summary',
+      selection: 'file',
+      columns: 'nicepool_tables/file_summary.columns.json',
+      dataset: 'nicepool_tables/file_summary.dataset.json',
+      nicepool_state: 'nicepool_tables/file_summary.nicepool_state.json',
+      nicepool_presets: 'nicepool_tables/file_summary.nicepool_presets.json',
+      pooled_csv: 'nicepool_tables/file_summary_pooled.csv',
+    },
+  ],
   per_file_param_files: {
     ipfx_spike_params: 'ipfx_spike_params.json',
     train_params: 'train_params.json',
@@ -197,22 +205,28 @@ describe('catalog helpers', () => {
 })
 
 describe('loadSanPyPackage', () => {
-  it('loads collection, catalog, and both NicePool tables', async () => {
+  it('loads collection, catalog, and discovered NicePool tables', async () => {
     const loaded = await loadSanPyPackage('https://example.test/sanpy/', fetchFromMap())
-    expect(loaded.collection.producer.name).toBe('sanpy/scripts/ipfx')
+    expect(loaded.collection.producer.name).toBe('acqstore-dandi-export')
     expect(loaded.catalogRows).toHaveLength(1)
-    expect(loaded.allSpikes.columns[0]?.name).toBe('rowId')
-    expect(loaded.allSpikes.dataset).toEqual({
+    expect(loaded.nicePoolTables.map((table) => table.id)).toEqual(['all_spikes', 'file_summary'])
+    const allSpikes = loaded.nicePoolTables[0]!
+    const fileSummary = loaded.nicePoolTables[1]!
+    expect(allSpikes.selection).toBe('spike')
+    expect(allSpikes.label).toBe('All spikes')
+    expect(allSpikes.columns[0]?.name).toBe('rowId')
+    expect(allSpikes.dataset).toEqual({
       rowIdColumn: 'rowId',
       preFilterColumns: ['sanpy_epoch'],
       aggregation: { groupByColumn: 'stem', preserveColumns: ['condition'] },
     })
-    expect(loaded.allSpikes.columns.find((column) => column.name === 'stem')?.axis_label).toBe('Recording')
-    expect(loaded.allSpikes.presets[0]?.name).toBe('Spike swarms 2x2')
-    expect(loaded.allSpikes.rows).toHaveLength(2)
-    expect(loaded.fileSummary.dataset.rowIdColumn).toBe('stem')
-    expect(loaded.fileSummary.presets[0]?.name).toBe('File summary swarms 2x2')
-    expect(loaded.fileSummary.rows).toHaveLength(1)
+    expect(allSpikes.columns.find((column) => column.name === 'stem')?.axis_label).toBe('Recording')
+    expect(allSpikes.presets[0]?.name).toBe('Spike swarms 2x2')
+    expect(allSpikes.rows).toHaveLength(2)
+    expect(fileSummary.selection).toBe('file')
+    expect(fileSummary.dataset.rowIdColumn).toBe('stem')
+    expect(fileSummary.presets[0]?.name).toBe('File summary swarms 2x2')
+    expect(fileSummary.rows).toHaveLength(1)
     expect(loaded.traceOverlays[0]?.id).toBe('threshold')
     expect(loaded.traceOverlays[0]?.x_result).toBe('threshold_t')
   })

@@ -90,12 +90,13 @@ const packageFile = ref<LoadedSanPyPackageFile | null>(null)
 const packageNwb = shallowRef<PackageNwbFile | null>(null)
 /** Set only after a finished open attempt fails; never during in-flight load. */
 const packageNwbError = ref<string | null>(null)
-type PackageNicePoolTableId = 'all_spikes' | 'file_summary'
-const packageNicePoolTableId = ref<PackageNicePoolTableId>('all_spikes')
-const packageNicePoolTableOptions = [
-  { id: 'all_spikes' as const, label: 'All spikes' },
-  { id: 'file_summary' as const, label: 'File summary' },
-]
+const packageNicePoolTableId = ref<string | null>(null)
+const packageNicePoolTableOptions = computed(() =>
+  (packageSource.value?.nicePoolTables ?? []).map((table) => ({
+    id: table.id,
+    label: table.label,
+  })),
+)
 const recording = ref<SanPyRecording | null>(null)
 const selectedId = ref<string | null>(null)
 const selectedStem = ref<string | null>(null)
@@ -163,10 +164,11 @@ const packageSweepNeurosiftUrl = computed(() => {
 const packageFileNeurosiftUrl = computed(() => catalogNeurosiftUrl(packageFile.value?.neurosiftUrl))
 const niceRows = computed<NicePoolRow[]>(() => nicePoolRows(peaks.value))
 const activePackageTable = computed<LoadedSanPyPackageTable | null>(() => {
-  if (!packageSource.value) return null
-  return packageNicePoolTableId.value === 'file_summary'
-    ? packageSource.value.fileSummary
-    : packageSource.value.allSpikes
+  if (!packageSource.value || !packageNicePoolTableId.value) return null
+  return (
+    packageSource.value.nicePoolTables.find((table) => table.id === packageNicePoolTableId.value)
+    ?? null
+  )
 })
 const resultsRows = computed<NicePoolRow[]>(() => {
   if (activePackageTable.value) return activePackageTable.value.rows as NicePoolRow[]
@@ -174,7 +176,7 @@ const resultsRows = computed<NicePoolRow[]>(() => {
 })
 const resultsTitle = computed(() => {
   if (!packageSource.value) return 'Analysis results'
-  return packageNicePoolTableId.value === 'file_summary' ? 'File summary' : 'All spikes'
+  return activePackageTable.value?.label ?? 'Analysis results'
 })
 const rightAxisChoices = computed(() => {
   const choices: Array<{ value: RightAxisSignal; label: string }> = []
@@ -256,8 +258,9 @@ function syncNicePoolFromMainGui(mode: MainGuiSelectionMode): void {
     return
   }
   packageNicePoolSelection.value = nicePoolSelectionFromMainGui({
-    tableId: packageNicePoolTableId.value,
+    selection: table.selection,
     rows: table.rows,
+    rowIdColumn: table.dataset.rowIdColumn,
     stem,
     mode,
     sweepIndex: sweep.value,
@@ -420,7 +423,7 @@ async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
   recording.value = null
   recordingPath.value = null
   packageSource.value = next
-  packageNicePoolTableId.value = 'all_spikes'
+  packageNicePoolTableId.value = next.nicePoolTables[0]?.id ?? null
   loadedPackageStems.value = new Set()
   clearDetailState()
   const firstAnalyzed = next.catalogRows.find((row) => catalogHasAnalysis(row))
@@ -435,7 +438,7 @@ function markPackageStemLoaded(stem: string): void {
 }
 
 function selectPackageNicePoolTable(id: string): void {
-  if (id !== 'all_spikes' && id !== 'file_summary') return
+  if (!packageSource.value?.nicePoolTables.some((table) => table.id === id)) return
   packageNicePoolTableId.value = id
   if (!selectedStem.value) return
   syncNicePoolFromMainGui(selectedPeakId.value ? 'spike' : 'file')
@@ -588,9 +591,10 @@ async function applyPackageSelection(intent: PackageSelectionIntent): Promise<vo
 async function onPackageNicePoolSelect(primaryRowId: string): Promise<void> {
   if (!packageSource.value || !activePackageTable.value) return
   const intent = resolvePackageNicePoolSelection({
-    tableId: packageNicePoolTableId.value,
+    selection: activePackageTable.value.selection,
     primaryRowId,
     rows: activePackageTable.value.rows,
+    rowIdColumn: activePackageTable.value.dataset.rowIdColumn,
   })
   if (!intent) return
   await applyPackageSelection(intent)

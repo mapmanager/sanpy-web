@@ -1,4 +1,4 @@
-/** Types for the SanPy package layout written by ``scripts/ipfx`` (format sanpy-package). */
+/** Types for the SanPy package layout written by ``acqstore_dandi_export`` (format sanpy-package). */
 
 import type { ColumnSchema, DatasetInput, NicePoolPreset, NicePoolState } from '@mapmanager/nicepool'
 import type { MetadataDefinitions, ResourceFetch, TraceOverlayDefinition } from './traceCollection'
@@ -13,8 +13,18 @@ export interface SanPyPackageProducer {
   entry: string
 }
 
-/** Paths under ``nicepool_tables/`` for one NicePool-backed table. */
-export interface SanPyPackageTablePaths {
+/** How NicePool rows bridge to the main GUI file / sweep / spike focus. */
+export type NicePoolTableSelection = 'file' | 'sweep' | 'spike'
+
+/**
+ * One discoverable NicePool table from ``collection.nicepool_tables``.
+ *
+ * Paths are relative to the ``sanpy/`` package root.
+ */
+export interface SanPyPackageNicePoolTableDecl {
+  id: string
+  label: string
+  selection: NicePoolTableSelection
   columns: string
   dataset: string
   nicepool_state: string
@@ -45,8 +55,8 @@ export interface SanPyPackageCollection {
   nicepool_tables_dir: string
   schemas_dir: string
   schemas: Record<string, string>
-  all_spikes: SanPyPackageTablePaths
-  file_summary: SanPyPackageTablePaths
+  /** Required array; may be empty (no NicePool results tables). */
+  nicepool_tables: SanPyPackageNicePoolTableDecl[]
   per_file_param_files: Record<string, string>
   raw_nwb: Record<string, string>
   /** Package-level signal-viewer scatter defs (shared by every NWB). */
@@ -65,8 +75,11 @@ export interface CatalogColumnSpec {
 
 export type CatalogRow = Record<string, string | number | boolean | null>
 
-/** NicePool glue + rows for one packaged table. */
+/** NicePool glue + rows for one packaged table, with declaration metadata. */
 export interface LoadedSanPyPackageTable {
+  id: string
+  label: string
+  selection: NicePoolTableSelection
   columns: ColumnSchema[]
   dataset: SanPyPackageDatasetConfig
   nicePoolState: NicePoolState
@@ -80,8 +93,8 @@ export interface LoadedSanPyPackage {
   collection: SanPyPackageCollection
   catalogRows: CatalogRow[]
   catalogColumns: CatalogColumnSpec[]
-  allSpikes: LoadedSanPyPackageTable
-  fileSummary: LoadedSanPyPackageTable
+  /** Ordered NicePool tables from ``collection.nicepool_tables`` (may be empty). */
+  nicePoolTables: LoadedSanPyPackageTable[]
   /** Shared overlay defs from ``collection.trace_overlays``. */
   traceOverlays: TraceOverlayDefinition[]
   schemas: {

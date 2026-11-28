@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  aggregateStemRowId,
   nicePoolSelectionFromMainGui,
   resolvePackageNicePoolSelection,
 } from '../src/data/sanPyPackageSelection'
@@ -12,32 +11,35 @@ describe('resolvePackageNicePoolSelection', () => {
   ]
   const summaryRows = [{ stem: 'recA', rheobase_pa: 40 }]
 
-  it('resolves file_summary row id to stem only', () => {
+  it('resolves file selection row id to stem only', () => {
     expect(
       resolvePackageNicePoolSelection({
-        tableId: 'file_summary',
+        selection: 'file',
         primaryRowId: 'recA',
         rows: summaryRows,
+        rowIdColumn: 'stem',
       }),
     ).toEqual({ stem: 'recA', sweepIndex: null, spikeNumber: null })
   })
 
-  it('resolves aggregate all_spikes id to stem only', () => {
+  it('resolves aggregate spike selection id to stem only', () => {
     expect(
       resolvePackageNicePoolSelection({
-        tableId: 'all_spikes',
+        selection: 'spike',
         primaryRowId: 'aggregate:stem:"recB"',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
       }),
     ).toEqual({ stem: 'recB', sweepIndex: null, spikeNumber: null })
   })
 
-  it('resolves source all_spikes row to stem + sweep + spike', () => {
+  it('resolves source spike row to stem + sweep + spike', () => {
     expect(
       resolvePackageNicePoolSelection({
-        tableId: 'all_spikes',
+        selection: 'spike',
         primaryRowId: 'recA:0',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
       }),
     ).toEqual({ stem: 'recA', sweepIndex: 14, spikeNumber: '0' })
   })
@@ -45,9 +47,10 @@ describe('resolvePackageNicePoolSelection', () => {
   it('soft-fails missing sweep_id to stem without spike focus', () => {
     expect(
       resolvePackageNicePoolSelection({
-        tableId: 'all_spikes',
+        selection: 'spike',
         primaryRowId: 'recC:2',
         rows: [{ rowId: 'recC:2', stem: 'recC', spikeNumber: 2 }],
+        rowIdColumn: 'rowId',
       }),
     ).toEqual({ stem: 'recC', sweepIndex: null, spikeNumber: null })
   })
@@ -55,11 +58,23 @@ describe('resolvePackageNicePoolSelection', () => {
   it('returns null for unknown ids', () => {
     expect(
       resolvePackageNicePoolSelection({
-        tableId: 'all_spikes',
+        selection: 'spike',
         primaryRowId: 'missing',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
       }),
     ).toBeNull()
+  })
+
+  it('resolves sweep selection row to stem + sweep', () => {
+    expect(
+      resolvePackageNicePoolSelection({
+        selection: 'sweep',
+        primaryRowId: 'recA:3',
+        rows: [{ rowId: 'recA:3', stem: 'recA', sweep_id: 3, qc_passed: true }],
+        rowIdColumn: 'rowId',
+      }),
+    ).toEqual({ stem: 'recA', sweepIndex: 3, spikeNumber: null })
   })
 })
 
@@ -71,61 +86,97 @@ describe('nicePoolSelectionFromMainGui', () => {
     { rowId: 'recB:0', stem: 'recB', spikeNumber: 0, sweep_id: 0 },
   ]
 
-  it('selects aggregate stem id plus source rows for a file', () => {
-    const aggregateId = aggregateStemRowId('recA')
+  it('selects source spike rows for a file (no aggregate id)', () => {
     expect(
       nicePoolSelectionFromMainGui({
-        tableId: 'all_spikes',
+        selection: 'spike',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
         stem: 'recA',
         mode: 'file',
       }),
     ).toEqual({
-      primaryRowId: aggregateId,
-      selectedRowIds: [aggregateId, 'recA:0', 'recA:1', 'recA:2'],
+      primaryRowId: 'recA:0',
+      selectedRowIds: ['recA:0', 'recA:1', 'recA:2'],
     })
   })
 
-  it('selects aggregate plus spike rows for one sweep', () => {
-    const aggregateId = aggregateStemRowId('recA')
+  it('selects source spike rows for one sweep', () => {
     expect(
       nicePoolSelectionFromMainGui({
-        tableId: 'all_spikes',
+        selection: 'spike',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
         stem: 'recA',
         mode: 'sweep',
         sweepIndex: 1,
       }),
     ).toEqual({
       primaryRowId: 'recA:0',
-      selectedRowIds: [aggregateId, 'recA:0', 'recA:1'],
+      selectedRowIds: ['recA:0', 'recA:1'],
     })
   })
 
-  it('selects aggregate plus one spike row', () => {
-    const aggregateId = aggregateStemRowId('recA')
+  it('selects one source spike row', () => {
     expect(
       nicePoolSelectionFromMainGui({
-        tableId: 'all_spikes',
+        selection: 'spike',
         rows: spikeRows,
+        rowIdColumn: 'rowId',
         stem: 'recA',
         mode: 'spike',
         spikeNumber: '2',
       }),
     ).toEqual({
       primaryRowId: 'recA:2',
-      selectedRowIds: [aggregateId, 'recA:2'],
+      selectedRowIds: ['recA:2'],
     })
   })
 
-  it('selects file_summary stem row', () => {
+  it('selects file selection stem row', () => {
     expect(
       nicePoolSelectionFromMainGui({
-        tableId: 'file_summary',
+        selection: 'file',
         rows: [{ stem: 'recA' }],
+        rowIdColumn: 'stem',
         stem: 'recA',
         mode: 'file',
       }),
     ).toEqual({ primaryRowId: 'recA', selectedRowIds: ['recA'] })
+  })
+
+  it('selects all sweep rows for a file', () => {
+    expect(
+      nicePoolSelectionFromMainGui({
+        selection: 'sweep',
+        rows: [
+          { rowId: 'recA:0', stem: 'recA', sweep_id: 0 },
+          { rowId: 'recA:1', stem: 'recA', sweep_id: 1 },
+          { rowId: 'recB:0', stem: 'recB', sweep_id: 0 },
+        ],
+        rowIdColumn: 'rowId',
+        stem: 'recA',
+        mode: 'file',
+      }),
+    ).toEqual({
+      primaryRowId: 'recA:0',
+      selectedRowIds: ['recA:0', 'recA:1'],
+    })
+  })
+
+  it('selects one sweep row for a sweep', () => {
+    expect(
+      nicePoolSelectionFromMainGui({
+        selection: 'sweep',
+        rows: [
+          { rowId: 'recA:0', stem: 'recA', sweep_id: 0 },
+          { rowId: 'recA:1', stem: 'recA', sweep_id: 1 },
+        ],
+        rowIdColumn: 'rowId',
+        stem: 'recA',
+        mode: 'sweep',
+        sweepIndex: 1,
+      }),
+    ).toEqual({ primaryRowId: 'recA:1', selectedRowIds: ['recA:1'] })
   })
 })

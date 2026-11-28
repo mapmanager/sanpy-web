@@ -1,4 +1,4 @@
-/** Load SanPy package collections written by ``scripts/ipfx`` (layout v3). */
+/** Load SanPy package collections written by ``acqstore_dandi_export`` (layout v3). */
 
 import Papa from 'papaparse'
 import type { ColumnSchema, DatasetInput, NicePoolPreset, NicePoolRow, NicePoolState } from '@mapmanager/nicepool'
@@ -9,9 +9,10 @@ import type {
   LoadedSanPyPackage,
   LoadedSanPyPackageFile,
   LoadedSanPyPackageTable,
+  NicePoolTableSelection,
   SanPyPackageCollection,
   SanPyPackageDatasetConfig,
-  SanPyPackageTablePaths,
+  SanPyPackageNicePoolTableDecl,
 } from '../models/sanPyPackage'
 import {
   SANPY_PACKAGE_FORMAT,
@@ -134,8 +135,7 @@ function parseCollection(raw: unknown): SanPyPackageCollection {
   if (!object(raw.per_file_param_files)) {
     throw new Error('Invalid SanPy package per_file_param_files in collection.json')
   }
-  requireTablePaths(raw.all_spikes, 'all_spikes')
-  requireTablePaths(raw.file_summary, 'file_summary')
+  raw.nicepool_tables = parseNicePoolTableDecls(raw.nicepool_tables)
   for (const key of [
     'catalog_csv',
     'catalog_schema',
@@ -172,23 +172,42 @@ function parseTraceOverlays(raw: unknown, label: string): TraceOverlayDefinition
   })
 }
 
-function requireTablePaths(raw: unknown, label: string): asserts raw is SanPyPackageTablePaths {
-  if (!object(raw)) throw new Error(`Invalid SanPy package ${label} paths in collection.json`)
-  for (const key of ['columns', 'dataset', 'nicepool_state'] as const) {
-    if (typeof raw[key] !== 'string' || !relativePath(raw[key])) {
-      throw new Error(`Invalid SanPy package ${label}.${key} path in collection.json`)
-    }
+function parseNicePoolTableDecls(raw: unknown): SanPyPackageNicePoolTableDecl[] {
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid SanPy package nicepool_tables in collection.json: expected an array')
   }
-  if (raw.nicepool_presets !== undefined) {
-    if (typeof raw.nicepool_presets !== 'string' || !relativePath(raw.nicepool_presets)) {
-      throw new Error(`Invalid SanPy package ${label}.nicepool_presets path in collection.json`)
+  return raw.map((entry, index) => {
+    if (!object(entry)) {
+      throw new Error(`Invalid SanPy package nicepool_tables[${index}] in collection.json`)
     }
-  }
-  if (raw.pooled_csv !== undefined) {
-    if (typeof raw.pooled_csv !== 'string' || !relativePath(raw.pooled_csv)) {
-      throw new Error(`Invalid SanPy package ${label}.pooled_csv path in collection.json`)
+    if (typeof entry.id !== 'string' || !entry.id) {
+      throw new Error(`Invalid SanPy package nicepool_tables[${index}].id`)
     }
-  }
+    if (typeof entry.label !== 'string' || !entry.label) {
+      throw new Error(`Invalid SanPy package nicepool_tables[${index}].label`)
+    }
+    if (entry.selection !== 'file' && entry.selection !== 'sweep' && entry.selection !== 'spike') {
+      throw new Error(
+        `Invalid SanPy package nicepool_tables[${index}].selection: ${quoted(entry.selection)}`,
+      )
+    }
+    for (const key of ['columns', 'dataset', 'nicepool_state'] as const) {
+      if (typeof entry[key] !== 'string' || !relativePath(entry[key])) {
+        throw new Error(`Invalid SanPy package nicepool_tables[${index}].${key}`)
+      }
+    }
+    if (entry.nicepool_presets !== undefined) {
+      if (typeof entry.nicepool_presets !== 'string' || !relativePath(entry.nicepool_presets)) {
+        throw new Error(`Invalid SanPy package nicepool_tables[${index}].nicepool_presets`)
+      }
+    }
+    if (entry.pooled_csv !== undefined) {
+      if (typeof entry.pooled_csv !== 'string' || !relativePath(entry.pooled_csv)) {
+        throw new Error(`Invalid SanPy package nicepool_tables[${index}].pooled_csv`)
+      }
+    }
+    return entry as unknown as SanPyPackageNicePoolTableDecl
+  })
 }
 
 function parseColumnSchema(raw: unknown, label: string): ColumnSchema[] {
@@ -260,37 +279,44 @@ function parseNicePoolPresets(raw: unknown, label: string): NicePoolPreset[] {
 }
 
 async function loadPackageTable(
-  paths: SanPyPackageTablePaths,
+  decl: SanPyPackageNicePoolTableDecl,
   options: {
     root: URL
     resourceFetch: ResourceFetch
     signal: AbortSignal | undefined
-    label: string
   },
 ): Promise<LoadedSanPyPackageTable> {
-  const { root, resourceFetch, signal, label } = options
+  const { root, resourceFetch, signal } = options
   const [columns, dataset, nicePoolState, presetsRaw, rows] = await Promise.all([
-    loadJson<unknown>(packageResourceUrl(root, paths.columns), resourceFetch, signal).then((raw) =>
-      parseColumnSchema(raw, paths.columns),
+    loadJson<unknown>(packageResourceUrl(root, decl.columns), resourceFetch, signal).then((raw) =>
+      parseColumnSchema(raw, decl.columns),
     ),
-    loadJson<unknown>(packageResourceUrl(root, paths.dataset), resourceFetch, signal).then((raw) =>
-      parseDatasetConfig(raw, paths.dataset),
+    loadJson<unknown>(packageResourceUrl(root, decl.dataset), resourceFetch, signal).then((raw) =>
+      parseDatasetConfig(raw, decl.dataset),
     ),
-    loadJson<unknown>(packageResourceUrl(root, paths.nicepool_state), resourceFetch, signal).then((raw) =>
-      parseNicePoolState(raw, paths.nicepool_state),
+    loadJson<unknown>(packageResourceUrl(root, decl.nicepool_state), resourceFetch, signal).then((raw) =>
+      parseNicePoolState(raw, decl.nicepool_state),
     ),
-    paths.nicepool_presets
-      ? loadJson<unknown>(packageResourceUrl(root, paths.nicepool_presets), resourceFetch, signal)
+    decl.nicepool_presets
+      ? loadJson<unknown>(packageResourceUrl(root, decl.nicepool_presets), resourceFetch, signal)
       : Promise.resolve([]),
-    paths.pooled_csv
-      ? loadCsvRows(packageResourceUrl(root, paths.pooled_csv), resourceFetch, signal)
+    decl.pooled_csv
+      ? loadCsvRows(packageResourceUrl(root, decl.pooled_csv), resourceFetch, signal)
       : Promise.resolve([]),
   ])
-  const presets = paths.nicepool_presets
-    ? parseNicePoolPresets(presetsRaw, paths.nicepool_presets)
+  const presets = decl.nicepool_presets
+    ? parseNicePoolPresets(presetsRaw, decl.nicepool_presets)
     : []
-  void label
-  return { columns, dataset, nicePoolState, presets, rows }
+  return {
+    id: decl.id,
+    label: decl.label,
+    selection: decl.selection as NicePoolTableSelection,
+    columns,
+    dataset,
+    nicePoolState,
+    presets,
+    rows,
+  }
 }
 
 async function loadText(
@@ -364,7 +390,7 @@ export async function loadSanPyPackage(
     }
   }
 
-  const [experimentalSchema, fileSchema, spikeParamsSchema, allSpikes, fileSummary, traceOverlaysRaw] =
+  const [experimentalSchema, fileSchema, spikeParamsSchema, nicePoolTables, traceOverlaysRaw] =
     await Promise.all([
       loadJson<Record<string, unknown>>(
         packageResourceUrl(resolved, schemaKeys.experimental_metadata),
@@ -381,18 +407,11 @@ export async function loadSanPyPackage(
         resourceFetch,
         signal,
       ),
-      loadPackageTable(collection.all_spikes, {
-        root: resolved,
-        resourceFetch,
-        signal,
-        label: 'all_spikes',
-      }),
-      loadPackageTable(collection.file_summary, {
-        root: resolved,
-        resourceFetch,
-        signal,
-        label: 'file_summary',
-      }),
+      Promise.all(
+        collection.nicepool_tables.map((decl) =>
+          loadPackageTable(decl, { root: resolved, resourceFetch, signal }),
+        ),
+      ),
       loadJson<unknown>(packageResourceUrl(resolved, collection.trace_overlays), resourceFetch, signal),
     ])
 
@@ -402,8 +421,7 @@ export async function loadSanPyPackage(
     collection,
     catalogRows,
     catalogColumns,
-    allSpikes,
-    fileSummary,
+    nicePoolTables,
     traceOverlays: parseTraceOverlays(traceOverlaysRaw, collection.trace_overlays),
     schemas: {
       experimental_metadata: experimentalSchema,

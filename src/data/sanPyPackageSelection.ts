@@ -1,19 +1,18 @@
 /** Resolve NicePool primary selection → package catalog stem (+ optional sweep/spike). */
 
 import type { NicePoolSelection } from '@mapmanager/nicepool'
-
-export type PackageNicePoolTableId = 'all_spikes' | 'file_summary'
+import type { NicePoolTableSelection } from '../models/sanPyPackage'
 
 /** Intent applied to the package main GUI from one NicePool selection. */
 export interface PackageSelectionIntent {
   stem: string
-  /** 0-based sweep index when a source spike row was selected; otherwise null. */
+  /** 0-based sweep index when a source spike/sweep row was selected; otherwise null. */
   sweepIndex: number | null
   /** Spike id for signal-viewer scatter highlight; otherwise null. */
   spikeNumber: string | null
 }
 
-/** Main-GUI → NicePool selection grain. */
+/** Main GUI → NicePool selection grain. */
 export type MainGuiSelectionMode = 'file' | 'sweep' | 'spike'
 
 function asNonemptyString(value: unknown): string | null {
@@ -50,32 +49,53 @@ function findRowById(
   return rows.find((row) => String(row[rowIdColumn]) === primaryRowId) ?? null
 }
 
+function sweepRowId(stem: string, sweepIndex: number): string {
+  return `${stem}:${sweepIndex}`
+}
+
 /**
  * Map a NicePool ``primaryRowId`` to a package selection intent.
  *
- * - ``file_summary`` / aggregate ``all_spikes`` → stem only.
- * - ``all_spikes`` source row → stem + sweep + spike when ``sweep_id`` is valid.
+ * Strategies follow ``collection.nicepool_tables[].selection`` (not table id):
+ *
+ * - ``file`` → stem only (``rowIdColumn`` is usually ``stem``).
+ * - ``sweep`` → stem + ``sweep_id``.
+ * - ``spike`` → aggregate stem, or stem + sweep + spike from a source row.
  *
  * Args:
- *   tableId: Active NicePool package table.
+ *   selection: Table selection grain from the package declaration.
  *   primaryRowId: NicePool selection id.
  *   rows: Active table rows (pooled CSV).
+ *   rowIdColumn: From ``*.dataset.json``.
  *
  * Returns:
  *   Intent, or ``null`` when the id cannot be resolved to a stem.
  */
 export function resolvePackageNicePoolSelection(options: {
-  tableId: PackageNicePoolTableId
+  selection: NicePoolTableSelection
   primaryRowId: string
   rows: ReadonlyArray<Record<string, unknown>>
+  rowIdColumn: string
 }): PackageSelectionIntent | null {
-  const { tableId, primaryRowId, rows } = options
+  const { selection, primaryRowId, rows, rowIdColumn } = options
   if (!primaryRowId) return null
 
-  if (tableId === 'file_summary') {
-    const row = findRowById(rows, 'stem', primaryRowId)
+  if (selection === 'file') {
+    const row = findRowById(rows, rowIdColumn, primaryRowId)
     const stem = asNonemptyString(row?.stem) ?? (row ? null : primaryRowId)
     return stem ? { stem, sweepIndex: null, spikeNumber: null } : null
+  }
+
+  if (selection === 'sweep') {
+    const row = findRowById(rows, rowIdColumn, primaryRowId)
+    if (!row) return null
+    const stem = asNonemptyString(row.stem)
+    if (!stem) return null
+    return {
+      stem,
+      sweepIndex: asSweepIndex(row.sweep_id),
+      spikeNumber: null,
+    }
   }
 
   const aggregateStem = parseAggregateStem(primaryRowId)
@@ -83,7 +103,7 @@ export function resolvePackageNicePoolSelection(options: {
     return { stem: aggregateStem, sweepIndex: null, spikeNumber: null }
   }
 
-  const row = findRowById(rows, 'rowId', primaryRowId)
+  const row = findRowById(rows, rowIdColumn, primaryRowId)
   if (row) {
     const stem = asNonemptyString(row.stem)
     if (!stem) return null
@@ -104,51 +124,65 @@ export function resolvePackageNicePoolSelection(options: {
 }
 
 /**
- * NicePool aggregate row id when ``aggregation.groupByColumn`` is ``stem``.
- *
- * Matches ``@mapmanager/nicepool`` ``aggregate:${groupColumn}:${JSON.stringify(value)}``.
- *
- * @param stem - Recording stem
- */
-export function aggregateStemRowId(stem: string): string {
-  return `aggregate:stem:${JSON.stringify(stem)}`
-}
-
-/**
  * Build a NicePool selection from main-GUI file / sweep / spike focus.
  *
- * - ``file_summary``: file mode selects the ``stem`` row; sweep/spike fall back to file.
- * - ``all_spikes``: always includes the stem aggregate id (default swarm is
- *   ``dataLevel: aggregate``). File also includes source ``rowId``s; sweep/spike
- *   add the matching source rows so a source-level view still highlights.
+ * Strategies follow ``selection`` (not table id). See package viewer contract.
+ * Uses source row ids only (never invents NicePool aggregate ids).
  *
- * @param options.tableId - Active NicePool package table
+ * @param options.selection - Table selection grain
  * @param options.rows - Active table rows
+ * @param options.rowIdColumn - From ``*.dataset.json``
  * @param options.stem - Selected catalog stem
  * @param options.mode - Selection grain
  * @param options.sweepIndex - 0-based sweep when ``mode === 'sweep'``
  * @param options.spikeNumber - Spike id when ``mode === 'spike'``
  */
 export function nicePoolSelectionFromMainGui(options: {
-  tableId: PackageNicePoolTableId
+  selection: NicePoolTableSelection
   rows: ReadonlyArray<Record<string, unknown>>
+  rowIdColumn: string
   stem: string
   mode: MainGuiSelectionMode
   sweepIndex?: number | null
   spikeNumber?: string | null
 }): NicePoolSelection {
-  const { tableId, rows, stem, mode } = options
-  if (tableId === 'file_summary') {
+  const { selection, rows, rowIdColumn, stem, mode } = options
+
+  if (selection === 'file') {
     const exists = rows.some((row) => asNonemptyString(row.stem) === stem)
     return exists
       ? { primaryRowId: stem, selectedRowIds: [stem] }
       : { primaryRowId: null, selectedRowIds: [] }
   }
 
-  const aggregateId = aggregateStemRowId(stem)
+  if (selection === 'sweep') {
+    const sourceForStem = rows
+      .filter((row) => asNonemptyString(row.stem) === stem)
+      .map((row) => String(row[rowIdColumn]))
+      .filter(Boolean)
+    if (!sourceForStem.length) {
+      return { primaryRowId: null, selectedRowIds: [] }
+    }
+    if (mode === 'sweep' || mode === 'spike') {
+      const sweepIndex = options.sweepIndex
+      if (sweepIndex != null && sweepIndex >= 0) {
+        const rowId = sweepRowId(stem, sweepIndex)
+        if (sourceForStem.includes(rowId)) {
+          return { primaryRowId: rowId, selectedRowIds: [rowId] }
+        }
+      }
+    }
+    return {
+      primaryRowId: sourceForStem[0] ?? null,
+      selectedRowIds: sourceForStem,
+    }
+  }
+
+  // Source row ids only. Aggregate ids are plot/filter-derived in NicePool and
+  // are not always valid for setSelection; keep resolving them on NicePool→GUI.
   const sourceForStem = rows
     .filter((row) => asNonemptyString(row.stem) === stem)
-    .map((row) => String(row.rowId))
+    .map((row) => String(row[rowIdColumn]))
     .filter(Boolean)
 
   if (mode === 'spike') {
@@ -158,7 +192,7 @@ export function nicePoolSelectionFromMainGui(options: {
       if (sourceForStem.includes(rowId)) {
         return {
           primaryRowId: rowId,
-          selectedRowIds: [aggregateId, rowId],
+          selectedRowIds: [rowId],
         }
       }
     }
@@ -172,17 +206,23 @@ export function nicePoolSelectionFromMainGui(options: {
           (row) =>
             asNonemptyString(row.stem) === stem && asSweepIndex(row.sweep_id) === sweepIndex,
         )
-        .map((row) => String(row.rowId))
+        .map((row) => String(row[rowIdColumn]))
         .filter(Boolean)
+      if (!sweepRowIds.length) {
+        return { primaryRowId: null, selectedRowIds: [] }
+      }
       return {
-        primaryRowId: sweepRowIds[0] ?? aggregateId,
-        selectedRowIds: [aggregateId, ...sweepRowIds],
+        primaryRowId: sweepRowIds[0] ?? null,
+        selectedRowIds: sweepRowIds,
       }
     }
   }
 
+  if (!sourceForStem.length) {
+    return { primaryRowId: null, selectedRowIds: [] }
+  }
   return {
-    primaryRowId: aggregateId,
-    selectedRowIds: [aggregateId, ...sourceForStem],
+    primaryRowId: sourceForStem[0] ?? null,
+    selectedRowIds: sourceForStem,
   }
 }

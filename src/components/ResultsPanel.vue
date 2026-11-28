@@ -30,7 +30,7 @@ const props = defineProps<{
   /** Packaged NicePool presets (passed through; empty for Zarr path). */
   nicePoolPresets?: NicePoolPreset[] | null
   title?: string
-  /** Optional package table switcher (all_spikes / file_summary). */
+  /** Optional package table switcher from ``collection.nicepool_tables``. */
   tableOptions?: ReadonlyArray<{ id: string; label: string }> | null
   selectedTableId?: string | null
   /** Main-GUI → NicePool selection (package tables). */
