@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NwbRangeSession } from '../src/data/nwbRangeSession'
 import { nwbCacheKey } from '../src/data/nwbByteCache'
 import { fetchDandiAssetContentSize, isDandiApiDownloadUrl } from '../src/data/nwbDandiUrl'
 import { mountRangeFile, NWB_RANGE_CHUNK, parseContentRangeTotal } from '../src/data/nwbRangeMount'
@@ -115,9 +116,56 @@ describe('indexed NWB reads', () => {
     expect(fetchRange).toHaveBeenCalledTimes(1)
     expect(first).toEqual(bytes.slice(start, start + NWB_RANGE_CHUNK))
     expect(second).toEqual(first.slice(3))
-    await mount.fillRemaining()
+    const progress: number[] = []
+    await mount.fillRemaining(undefined, (done) => progress.push(done))
+    expect(progress).toEqual([3 * NWB_RANGE_CHUNK, size])
     expect(fetchRange).toHaveBeenCalledTimes(3)
     expect(mount.bytesTransferred()).toBe(size)
     expect(mount.assembleBytes()).toEqual(bytes)
+  })
+})
+
+describe('NWB background status', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('reports failed cache storage and keeps the sweep reader usable', async () => {
+    class TestWorker {
+      onmessage?: (event: { data: unknown }) => void
+      emit(data: unknown) { this.onmessage?.({ data }) }
+      postMessage({ id, type }: { id: number; type: string }) {
+        queueMicrotask(() => {
+          if (type === 'open') this.emit({
+            id, ok: true, type, recording: {}, fileSize: 4, openBytes: 1, availableBytes: 1,
+          })
+          if (type === 'readSweep') this.emit({
+            id, ok: true, type, response: Float64Array.of(42), command: null,
+          })
+        })
+      }
+      terminate() {}
+    }
+    const worker = new TestWorker()
+    vi.stubGlobal('Worker', function () { return worker })
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        put: async () => { throw new Error('Storage quota exceeded') },
+      }),
+    })
+    const update = vi.fn()
+    const session = await NwbRangeSession.open(
+      'https://example.test/asset', 'https://example.test/cache-key', undefined,
+      { onDownloadUpdate: update },
+    )
+    try {
+      expect(update).toHaveBeenLastCalledWith({ state: 'downloading', done: 1, total: 4 })
+      worker.emit({ type: 'fillProgress', done: 3 })
+      expect(update).toHaveBeenLastCalledWith({ state: 'downloading', done: 3, total: 4 })
+      worker.emit({ type: 'fillComplete', bytes: new Uint8Array(4) })
+      expect(update).toHaveBeenLastCalledWith({ state: 'saving' })
+      await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith({ state: 'cache-failed' }))
+      expect((await session.readSweep(0)).response).toEqual(Float64Array.of(42))
+    } finally {
+      session.close()
+    }
   })
 })

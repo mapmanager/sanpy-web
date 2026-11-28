@@ -3,7 +3,7 @@
 import { abortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes } from './nwbByteCache'
 import { fetchDandiAssetContentSize } from './nwbDandiUrl'
-import { NwbRangeSession } from './nwbRangeSession'
+import { NwbRangeSession, type NwbDownloadUpdate } from './nwbRangeSession'
 import {
   readSweepSamples,
   recordingFromHandle,
@@ -88,6 +88,7 @@ export class PackageNwbFile {
       assetId?: string | null
       dandisetId?: string | null
       onDownloadStatus?: (detail: string) => void
+      onDownloadUpdate?: (update: NwbDownloadUpdate) => void
     },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
@@ -96,7 +97,9 @@ export class PackageNwbFile {
     const cached = await readNwbBytes(key)
     throwIfAborted(signal)
     if (cached && cached.byteLength > 0) {
-      return PackageNwbFile.openFromBytes(cached, url.href, signal)
+      const file = await PackageNwbFile.openFromBytes(cached, url.href, signal)
+      options?.onDownloadUpdate?.({ state: 'cached' })
+      return file
     }
 
     if (!options?.assetId) throw new Error('A DANDI asset ID is required to stream this NWB.')
@@ -112,7 +115,7 @@ export class PackageNwbFile {
     const lindi = dandisetId && /^\d{6}$/.test(dandisetId)
       ? { assetId, url: `https://lindi.neurosift.org/${archive}/dandisets/${dandisetId}/assets/${encodeURIComponent(assetId)}/nwb.lindi.json` }
       : undefined
-    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize, lindi })
+    const session = await NwbRangeSession.open(url.href, key, signal, { fileSize, lindi, onDownloadUpdate: options.onDownloadUpdate })
     return new PackageNwbFile(session.recording, { kind: 'range', session })
   }
 

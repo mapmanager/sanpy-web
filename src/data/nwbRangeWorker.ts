@@ -38,6 +38,7 @@ export type NwbRangeResponse =
       recording: PackageNwbRecording
       fileSize: number
       openBytes: number
+      availableBytes: number
     }
   | {
       id: number
@@ -48,7 +49,9 @@ export type NwbRangeResponse =
     }
   | { id: number; ok: true; type: 'close' }
   | { id: number; ok: false; error: string }
+  | { type: 'fillProgress'; done: number }
   | { type: 'fillComplete'; bytes: Uint8Array<ArrayBuffer> }
+  | { type: 'fillFailed'; error: string }
 
 interface WorkerFilesystem extends RangeFilesystem {
   // h5wasm FS shape used for createFile / unlink only
@@ -164,6 +167,7 @@ async function handleOpen(
       recording,
       fileSize: mount.fileSize,
       openBytes,
+      availableBytes: mount.bytesAvailable(),
     })
     void runBackgroundFill(state)
   } catch (error) {
@@ -207,13 +211,17 @@ function handleClose(id: number): void {
 
 async function runBackgroundFill(state: SessionState): Promise<void> {
   try {
-    await state.mount.fillRemaining(state.fillController.signal)
+    await state.mount.fillRemaining(state.fillController.signal, (done) => {
+      post({ type: 'fillProgress', done })
+    })
     if (state.fillController.signal.aborted || session !== state) return
     if (!state.mount.isComplete()) return
     const bytes = state.mount.assembleBytes()
     post({ type: 'fillComplete', bytes }, [bytes.buffer])
-  } catch {
-    // Fill errors must not tear down a live plot session.
+  } catch (error) {
+    if (!state.fillController.signal.aborted && session === state) {
+      post({ type: 'fillFailed', error: error instanceof Error ? error.message : String(error) })
+    }
   }
 }
 

@@ -22,6 +22,7 @@ import ResultsPanel from './components/ResultsPanel.vue'
 import { SanPyDerivativeSignalSource, SanPyZarrSignalSource, type RightAxisSignal } from './data/sanPyZarrSignalSource'
 import { abortError, isAbortError, throwIfAborted } from './data/abortError'
 import { catalogNeurosiftUrl, neurosiftSweepUrl } from './data/neurosiftLinks'
+import type { NwbDownloadUpdate } from './data/nwbRangeSession'
 import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
@@ -90,6 +91,7 @@ const packageFile = ref<LoadedSanPyPackageFile | null>(null)
 const packageNwb = shallowRef<PackageNwbFile | null>(null)
 /** Set only after a finished open attempt fails; never during in-flight load. */
 const packageNwbError = ref<string | null>(null)
+const nwbDownload = ref<NwbDownloadUpdate | null>(null)
 const packageNicePoolTableId = ref<string | null>(null)
 const packageNicePoolTableOptions = computed(() =>
   (packageSource.value?.nicePoolTables ?? []).map((table) => ({
@@ -382,6 +384,7 @@ async function highlightAllSweepsSelection(): Promise<void> {
 }
 
 function closePackageNwb(): void {
+  nwbDownload.value = null
   viewerLoadController?.abort()
   viewerLoadController = null
   packageNwb.value?.close()
@@ -645,6 +648,11 @@ async function selectPackageFile(
       nextNwb = await PackageNwbFile.open(nwbUrl, signal, {
         assetId: typeof row.asset_id === 'string' ? row.asset_id : null,
         dandisetId: row.dandiset_id == null ? null : String(row.dandiset_id).padStart(6, '0'),
+        onDownloadUpdate: (update) => {
+          if (!signal.aborted && packageSource.value === collection && selectedStem.value === stem) {
+            nwbDownload.value = update
+          }
+        },
         onDownloadStatus: (detail) => {
           if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
         },
@@ -893,15 +901,28 @@ async function perform(action: () => Promise<void>): Promise<void> {
     }
   }
 }
-const footerStatus = computed(() =>
-  error.value
-    ? `Error: ${error.value}`
-    : loading.value
-      ? (loadingDetail.value ?? 'Loading…')
-      : collectionOpen.value
-        ? 'Ready'
-        : 'No collection open',
-)
+const footerStatus = computed(() => {
+  if (error.value) return `Error: ${error.value}`
+  if (packageNwbError.value) return `NWB error: ${packageNwbError.value}`
+  if (loading.value) return loadingDetail.value ?? 'Loading…'
+
+  const download = nwbDownload.value
+  switch (download?.state) {
+    case 'downloading':
+      return `Downloading NWB ${download.done.toLocaleString()}/${download.total.toLocaleString()} bytes`
+    case 'saving':
+      return 'NWB downloaded · Saving to browser cache…'
+    case 'cached':
+      return 'Ready · NWB cached'
+    case 'cache-failed':
+      return 'Ready · NWB could not be saved to browser cache'
+    case 'download-failed':
+      return `NWB background download failed: ${download.error}`
+    default:
+      return collectionOpen.value ? 'Ready' : 'No collection open'
+  }
+})
+
 async function initialize(): Promise<void> {
   const explicitCollection = Boolean(url.value)
   if (explicitCollection) void openUrl()

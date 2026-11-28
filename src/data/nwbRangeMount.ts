@@ -41,10 +41,12 @@ export interface RangeMount {
   readonly fileSize: number
   /** Bytes transferred via Range so far (sync + async). */
   bytesTransferred: () => number
+  /** Unique bytes available locally, excluding overlapping requests. */
+  bytesAvailable: () => number
   /** True when every chunk index is present in the map. */
   isComplete: () => boolean
   /** Fetch missing chunks with ``fetch`` until complete or aborted. */
-  fillRemaining: (signal?: AbortSignal) => Promise<void>
+  fillRemaining: (signal?: AbortSignal, onProgress?: (done: number) => void) => Promise<void>
   readBytes: (offset: number, length: number, signal?: AbortSignal) => Promise<Uint8Array>
   /** Assemble a contiguous copy when {@link isComplete}. */
   assembleBytes: () => Uint8Array<ArrayBuffer>
@@ -129,6 +131,7 @@ export function mountRangeFile(
   return {
     fileSize,
     bytesTransferred: () => transferred,
+    bytesAvailable,
     isComplete: () => chunks.size >= chunkCount,
     fillRemaining,
     readBytes,
@@ -152,7 +155,12 @@ export function mountRangeFile(
     return chunk
   }
 
-  async function fillRemaining(signal?: AbortSignal): Promise<void> {
+  function bytesAvailable(): number {
+    const tail = chunks.get(chunkCount - 1)
+    return tail ? (chunks.size - 1) * NWB_RANGE_CHUNK + tail.byteLength : chunks.size * NWB_RANGE_CHUNK
+  }
+
+  async function fillRemaining(signal?: AbortSignal, onProgress?: (done: number) => void): Promise<void> {
     let index = 0
     while (index < chunkCount && !signal?.aborted) {
       const pending = pendingBlocks.get(index)
@@ -165,6 +173,7 @@ export function mountRangeFile(
       const limit = Math.min(first + FILL_BATCH_BLOCKS, chunkCount)
       while (index < limit && !chunks.has(index) && !pendingBlocks.has(index)) index += 1
       await loadBatch(first, index, signal)
+      if (!signal?.aborted) onProgress?.(bytesAvailable())
     }
   }
 

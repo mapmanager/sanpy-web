@@ -7,6 +7,11 @@ import { writeNwbBytes } from './nwbByteCache'
 import type { PackageNwbRecording, PackageNwbSweepSamples } from './packageNwbIcephys'
 import type { NwbRangeRequest, NwbRangeResponse } from './nwbRangeWorker'
 
+export type NwbDownloadUpdate =
+  | { state: 'downloading'; done: number; total: number }
+  | { state: 'saving' | 'cached' | 'cache-failed' }
+  | { state: 'download-failed'; error: string }
+
 interface Pending {
   resolve: (value: NwbRangeResponse & { ok: true }) => void
   reject: (error: Error) => void
@@ -31,6 +36,7 @@ export class NwbRangeSession {
     openBytes: number,
     nextId: number,
     cacheKey: string | null,
+    onDownloadUpdate?: (update: NwbDownloadUpdate) => void,
   ) {
     this.#worker = worker
     this.recording = recording
@@ -38,12 +44,20 @@ export class NwbRangeSession {
     this.openBytes = openBytes
     this.#nextId = nextId
     this.#worker.onmessage = (event: MessageEvent<NwbRangeResponse>) => {
+      if (this.#closed) return
       const data = event.data
-      if ('type' in data && data.type === 'fillComplete') {
-        if (cacheKey) void writeNwbBytes(cacheKey, data.bytes)
-        return
+      if ('id' in data) {
+        this.#onMessage(data)
+      } else if (data.type === 'fillProgress') {
+        onDownloadUpdate?.({ state: 'downloading', done: data.done, total: fileSize })
+      } else if (data.type === 'fillFailed') {
+        onDownloadUpdate?.({ state: 'download-failed', error: data.error })
+      } else if (cacheKey) {
+        onDownloadUpdate?.({ state: 'saving' })
+        void writeNwbBytes(cacheKey, data.bytes).then((saved) => {
+          if (!this.#closed) onDownloadUpdate?.({ state: saved ? 'cached' : 'cache-failed' })
+        })
       }
-      this.#onMessage(data)
     }
     this.#worker.onerror = (event) => {
       this.#rejectAll(new Error(event.message || 'NWB Range Worker failed.'))
@@ -67,7 +81,11 @@ export class NwbRangeSession {
     url: string,
     cacheKey: string | null,
     signal?: AbortSignal,
-    options?: { fileSize?: number | null; lindi?: { url: string; assetId: string } },
+    options?: {
+      fileSize?: number | null
+      lindi?: { url: string; assetId: string }
+      onDownloadUpdate?: (update: NwbDownloadUpdate) => void
+    },
   ): Promise<NwbRangeSession> {
     throwIfAborted(signal)
     const worker = new Worker(new URL('./nwbRangeWorker.ts', import.meta.url), {
@@ -131,14 +149,21 @@ export class NwbRangeSession {
       throwIfAborted(signal)
       settled = true
       signal?.removeEventListener('abort', onAbort)
-      return new NwbRangeSession(
+      const session = new NwbRangeSession(
         worker,
         opened.recording,
         opened.fileSize,
         opened.openBytes,
         nextId,
         cacheKey,
+        options?.onDownloadUpdate,
       )
+      options?.onDownloadUpdate?.({
+        state: 'downloading',
+        done: opened.availableBytes,
+        total: opened.fileSize,
+      })
+      return session
     } catch (error) {
       signal?.removeEventListener('abort', onAbort)
       if (!settled) terminate()

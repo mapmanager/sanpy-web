@@ -58,8 +58,8 @@ export async function writeNwbBytes(
   key: string,
   bytes: Uint8Array,
   contentType = 'application/x-nwb',
-): Promise<void> {
-  if (!cacheAvailable()) return
+): Promise<boolean> {
+  if (!cacheAvailable()) return false
   try {
     const cache = await caches.open(CACHE_NAME)
     const body = bytes.slice().buffer
@@ -71,8 +71,9 @@ export async function writeNwbBytes(
       },
     })
     await cache.put(key, response)
+    return true
   } catch {
-    // Quota or private-mode failures must not block open.
+    return false
   }
 }
 
