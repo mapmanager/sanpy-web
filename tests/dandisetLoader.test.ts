@@ -8,12 +8,30 @@ describe('Dandiset catalog', () => {
   it('preserves leading zeros and explicit versions including public drafts', () => {
     expect(parseDandisetInput('001261')).toEqual({ id: '001261' })
     expect(parseDandisetInput('DANDI:002029')).toEqual({ id: '002029' })
+    expect(parseDandisetInput('DANDI:001545/0.250809.1653'))
+      .toEqual({ id: '001545', version: '0.250809.1653' })
+    expect(parseDandisetInput('https://dandiarchive.org/dandiset/001545/0.250809.1653'))
+      .toEqual({ id: '001545', version: '0.250809.1653' })
     expect(parseDandisetInput('https://dandiarchive.org/dandiset/002029/draft'))
       .toEqual({ id: '002029', version: 'draft' })
     expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/draft/files?location='))
       .toEqual({ id: '001261', version: 'draft' })
     expect(parseDandisetInput('https://dandiarchive.org/dandiset/001261/0.250917.2023'))
       .toEqual({ id: '001261', version: '0.250917.2023' })
+  })
+
+  it.each([
+    [null, 'draft'],
+    [{ version: '0.250917.2023' }, '0.250917.2023'],
+  ])('uses the draft only when no published version is available', async (published, version) => {
+    const fetch = vi.fn(async (url: URL) => Response.json(
+      url.pathname.endsWith('/002029/')
+        ? { embargo_status: 'OPEN', most_recent_published_version: published, draft_version: { version: 'draft' } }
+        : { next: null, results: [] },
+    ))
+    vi.stubGlobal('fetch', fetch)
+    expect((await loadDandiset('DANDI:002029')).version).toBe(version)
+    expect(fetch.mock.calls[1]?.[0].pathname).toBe(`/api/dandisets/002029/versions/${version}/assets/`)
   })
 
   it('keeps asset metadata from the listing and skips non-HDF5 files', async () => {

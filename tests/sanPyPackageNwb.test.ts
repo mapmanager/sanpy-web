@@ -4,6 +4,8 @@ import {
   resolvePackageNwbSource,
   scaleSiToDisplay,
 } from '../src/data/sanPyPackageNwb'
+import { recordingFromHandle, readSweepSamples, type H5Group, type H5Dataset } from '../src/data/packageNwbIcephys'
+import { SanPyPackageSignalSource } from '../src/data/sanPyPackageSignalSource'
 import { overlaySeries } from '../src/data/traceOverlays'
 
 describe('scaleSiToDisplay', () => {
@@ -15,6 +17,56 @@ describe('scaleSiToDisplay', () => {
   it('scales voltage-clamp response to nA and command to mV', () => {
     expect([...scaleSiToDisplay(Float64Array.of(1e-9), 'voltage_clamp', 'response')]).toEqual([1])
     expect([...scaleSiToDisplay(Float64Array.of(0.07), 'voltage_clamp', 'command')]).toEqual([70])
+  })
+})
+
+describe('mixed-clamp NWB sweeps', () => {
+  it.each([
+    { command: [50e-12, 60e-12], conversion: 1 },
+    { command: [50, 60], conversion: 1e-12 },
+    { command: [50, 60], conversion: 1 },
+  ])('uses each sweep’s calibration and corrects stored pA ($command, $conversion)', async ({ command, conversion }) => {
+    function group(children: Record<string, H5Group | H5Dataset>, attrs = {}): H5Group {
+      return { keys: () => Object.keys(children), get: (name) => children[name], attrs }
+    }
+    function series(type: string, number: number, rate: number, values: number[], attrs = {}): H5Group {
+      return group({
+        data: { value: values, shape: [values.length], attrs },
+        starting_time: { value: 0, attrs: { rate } },
+      }, { neurodata_type: type, sweep_number: number })
+    }
+    const file = {
+      ...group({
+        acquisition: group({
+          voltage: series('VoltageClampSeries', 2, 200_000, [1e-9, 2e-9, 3e-9]),
+          current: series('CurrentClampSeries', 0, 50_000, [0.04, 0.05]),
+        }),
+        stimulus: group({ presentation: group({
+          wrong: series('CurrentClampStimulusSeries', 2, 200_000, [0, 0, 0]),
+          voltage: series('VoltageClampStimulusSeries', 2, 200_000, [0.07, 0.08, 0.09], { unit: 'volts', conversion: 1 }),
+          current: series('CurrentClampStimulusSeries', 0, 50_000, command, { unit: 'amperes', conversion, offset: 0 }),
+        }) }),
+      }),
+      close() {},
+    }
+    const recording = recordingFromHandle(file, 'test.nwb')
+    expect(recording).toMatchObject({
+      mode: 'mixed', rateHz: null, sweeps: [
+        { mode: 'current_clamp', sweepNumber: 0, sampleCount: 2, rateHz: 50_000, stimulusName: 'current' },
+        { mode: 'voltage_clamp', sweepNumber: 2, sampleCount: 3, rateHz: 200_000, stimulusName: 'voltage' },
+      ],
+    })
+    expect(readSweepSamples(file, recording, 0).response[0]).toBeCloseTo(40)
+    expect(readSweepSamples(file, recording, 0).command?.[0]).toBeCloseTo(50)
+    const voltage = readSweepSamples(file, recording, 1)
+    expect(voltage.response[0]).toBeCloseTo(1)
+    expect(voltage.command?.[0]).toBeCloseTo(70)
+    const source = new SanPyPackageSignalSource({ recording, isClosed: false } as PackageNwbFile, 1)
+    expect(await source.describe()).toMatchObject({
+      sampleCount: 3, xStep: 1 / 200_000, yAxes: {
+        left: { label: 'Im', unit: 'nA' }, right: { label: 'Vcmd', unit: 'mV' },
+      },
+    })
   })
 })
 

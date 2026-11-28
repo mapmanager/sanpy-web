@@ -10,18 +10,22 @@ export interface PackageNwbSweepRef {
   sweepNumber: number
   responseName: string
   stimulusName: string | null
+  mode: PackageClampMode
+  sampleCount: number
+  rateHz: number
 }
 
 export interface PackageNwbRecording {
   path: string
-  mode: PackageClampMode
-  sampleCount: number
-  rateHz: number
-  responseLabel: string
-  responseUnit: string
-  commandLabel: string
-  commandUnit: string
+  mode: PackageClampMode | 'mixed'
+  rateHz: number | null
   sweeps: PackageNwbSweepRef[]
+}
+
+export function clampDisplay(mode: PackageClampMode) {
+  return mode === 'current_clamp'
+    ? { responseLabel: 'Vm', responseUnit: 'mV', commandLabel: 'I', commandUnit: 'pA' }
+    : { responseLabel: 'Im', responseUnit: 'nA', commandLabel: 'Vcmd', commandUnit: 'mV' }
 }
 
 export interface PackageNwbSweepSamples {
@@ -51,25 +55,12 @@ export type H5File = H5Group & { close: () => void }
  * @returns Recording metadata including ordered sweep refs
  */
 export function recordingFromHandle(file: H5File, path: string): PackageNwbRecording {
-  const { mode, sweeps } = listSweepRefs(file)
-  const first = asGroup(
-    asGroup(file.get('acquisition'), 'acquisition').get(sweeps[0]!.responseName),
-    sweeps[0]!.responseName,
-  )
-  const data = asDataset(first.get('data'), 'data')
-  const sampleCount = Array.isArray(data.shape)
-    ? Number(data.shape[0])
-    : datasetValues(data).length
-  const rateHz = rateHzFromSeries(first)
+  const sweeps = listSweepRefs(file)
+  const first = sweeps[0]!
   return {
     path,
-    mode,
-    sampleCount,
-    rateHz,
-    responseLabel: mode === 'current_clamp' ? 'Vm' : 'Im',
-    responseUnit: mode === 'current_clamp' ? 'mV' : 'nA',
-    commandLabel: mode === 'current_clamp' ? 'I' : 'Vcmd',
-    commandUnit: mode === 'current_clamp' ? 'pA' : 'mV',
+    mode: sweeps.every((sweep) => sweep.mode === first.mode) ? first.mode : 'mixed',
+    rateHz: sweeps.every((sweep) => sweep.rateHz === first.rateHz) ? first.rateHz : null,
     sweeps,
   }
 }
@@ -93,7 +84,7 @@ export function readSweepSamples(
   const responseSeries = asGroup(acquisition.get(ref.responseName), ref.responseName)
   const responseData = asDataset(responseSeries.get('data'), `${ref.responseName}/data`)
   const responseSi = scaleStoredToSi(datasetValues(responseData), responseData)
-  const response = scaleSiToDisplay(responseSi, recording.mode, 'response')
+  const response = scaleSiToDisplay(responseSi, ref.mode, 'response')
 
   let command: Float64Array | null = null
   if (ref.stimulusName) {
@@ -101,8 +92,10 @@ export function readSweepSamples(
     if (presentation?.keys().includes(ref.stimulusName)) {
       const stimSeries = asGroup(presentation.get(ref.stimulusName), ref.stimulusName)
       const stimData = asDataset(stimSeries.get('data'), `${ref.stimulusName}/data`)
-      const commandSi = scaleStoredToSi(datasetValues(stimData), stimData)
-      command = scaleSiToDisplay(commandSi, recording.mode, 'command')
+      const values = datasetValues(stimData)
+      command = ref.mode === 'current_clamp' && isUnscaledPicoampCommand(values, stimData)
+        ? values
+        : scaleSiToDisplay(scaleStoredToSi(values, stimData), ref.mode, 'command')
     }
   }
 
@@ -188,6 +181,25 @@ function datasetValues(dataset: H5Dataset): Float64Array {
   return Float64Array.from(raw as ArrayLike<number>)
 }
 
+/**
+ * Detect a legacy command already stored in pA despite its amperes label.
+ * Require identity calibration and an ampere-impossible peak within a
+ * conservative whole-cell pA range. Leave ambiguous values to the file's scale.
+ */
+function isUnscaledPicoampCommand(values: Float64Array, dataset: H5Dataset): boolean {
+  const { attrs } = dataset
+  const unit = attrString(attrs, 'unit')?.trim().toLowerCase()
+  if (unit !== 'a' && unit !== 'ampere' && unit !== 'amperes') return false
+  if (attrNumber(attrs, 'conversion') !== 1 || (attrNumber(attrs, 'offset') ?? 0) !== 0) return false
+
+  let peak = 0
+  for (const value of values) {
+    if (!Number.isFinite(value)) return false
+    peak = Math.max(peak, Math.abs(value))
+  }
+  return peak >= 1 && peak <= 10_000
+}
+
 function scaleStoredToSi(values: Float64Array, dataset: H5Dataset): Float64Array {
   const conversion = attrNumber(dataset.attrs, 'conversion') ?? 1
   const offset = attrNumber(dataset.attrs, 'offset') ?? 0
@@ -215,10 +227,7 @@ function stimulusPresentation(file: H5File): H5Group | null {
   return stimulus
 }
 
-function listSweepRefs(file: H5File): {
-  mode: PackageClampMode
-  sweeps: PackageNwbSweepRef[]
-} {
+function listSweepRefs(file: H5File): PackageNwbSweepRef[] {
   if (!file.keys().includes('acquisition')) {
     throw new Error('NWB has no acquisition group')
   }
@@ -240,7 +249,7 @@ function listSweepRefs(file: H5File): {
   }
   if (!responses.size) throw new Error('NWB has no usable response sweeps')
 
-  const stimuli = new Map<number, string>()
+  const stimuli = new Map<string, string>()
   if (presentation) {
     for (const name of presentation.keys()) {
       const series = asGroup(presentation.get(name), `stimulus/${name}`)
@@ -248,30 +257,30 @@ function listSweepRefs(file: H5File): {
       if (!isStimulusSeries(typeName)) continue
       const sweepNumber = attrNumber(series.attrs, 'sweep_number')
       if (sweepNumber === null || sweepNumber < 0 || !Number.isInteger(sweepNumber)) continue
-      if (!stimuli.has(sweepNumber)) stimuli.set(sweepNumber, name)
+      const mode = typeName === 'VoltageClampStimulusSeries' ? 'voltage_clamp' : 'current_clamp'
+      const key = `${sweepNumber}:${mode}`
+      if (!stimuli.has(key)) stimuli.set(key, name)
     }
   }
 
   const ordered = [...responses.entries()].sort((left, right) => left[0] - right[0])
-  const mode = clampModeFromResponse(ordered[0]![1].typeName)
-  for (const [, entry] of ordered) {
-    if (clampModeFromResponse(entry.typeName) !== mode) {
-      throw new Error('NWB responses use mixed clamp modes')
-    }
-  }
-
-  const sweeps: PackageNwbSweepRef[] = ordered.map(([sweepNumber, entry], sweepIndex) => {
-    const stimulusName =
-      stimuli.get(sweepNumber)
-      ?? attrString(asGroup(acquisition.get(entry.name), entry.name).attrs, 'stimulus_description')
-    const resolvedStimulus =
-      stimulusName && presentation?.keys().includes(stimulusName) ? stimulusName : null
+  return ordered.map(([sweepNumber, entry], sweepIndex) => {
+    const mode = clampModeFromResponse(entry.typeName)
+    const series = asGroup(acquisition.get(entry.name), entry.name)
+    const data = asDataset(series.get('data'), 'data')
+    const sampleCount = Array.isArray(data.shape) ? Number(data.shape[0]) : datasetValues(data).length
+    const candidate = stimuli.get(`${sweepNumber}:${mode}`) ?? attrString(series.attrs, 'stimulus_description')
+    const stimulusType = mode === 'current_clamp' ? 'CurrentClampStimulusSeries' : 'VoltageClampStimulusSeries'
+    const stimulusName = candidate && presentation?.keys().includes(candidate) &&
+      neurodataType(asGroup(presentation.get(candidate), candidate)) === stimulusType ? candidate : null
     return {
       sweepIndex,
       sweepNumber,
       responseName: entry.name,
-      stimulusName: resolvedStimulus,
+      stimulusName,
+      mode,
+      sampleCount,
+      rateHz: rateHzFromSeries(series),
     }
   })
-  return { mode, sweeps }
 }

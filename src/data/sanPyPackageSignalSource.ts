@@ -7,6 +7,7 @@ import type {
   SignalSource,
 } from '@mapmanager/signal-viewer'
 import { abortError, throwIfAborted } from './abortError'
+import { clampDisplay } from './packageNwbIcephys'
 import type { PackageNwbFile } from './sanPyPackageNwb'
 import type { RightAxisSignal } from './sanPyZarrSignalSource'
 
@@ -25,32 +26,34 @@ export class SanPyPackageSignalSource implements SignalSource {
     throwIfAborted(signal)
     if (this.#nwb.isClosed) throw abortError('Package NWB was closed.')
     const recording = this.#nwb.recording
-    const hasCommand = recording.sweeps[this.#sweep]?.stimulusName != null
-    const showCommand = this.#rightAxisSignal === 'command' && hasCommand
+    const sweep = recording.sweeps[this.#sweep]
+    if (!sweep) throw new Error(`Unknown sweep index ${this.#sweep}`)
+    const display = clampDisplay(sweep.mode)
+    const showCommand = this.#rightAxisSignal === 'command' && sweep.stimulusName !== null
     return {
       id: `${recording.path}:${this.#sweep}:${this.#rightAxisSignal}`,
-      sampleCount: recording.sampleCount,
+      sampleCount: sweep.sampleCount,
       xStart: 0,
-      xStep: 1 / recording.rateHz,
+      xStep: 1 / sweep.rateHz,
       xLabel: 'Time',
       xUnit: 's',
       yAxes: {
-        left: { label: recording.responseLabel, unit: recording.responseUnit },
+        left: { label: display.responseLabel, unit: display.responseUnit },
         ...(showCommand
-          ? { right: { label: recording.commandLabel, unit: recording.commandUnit } }
+          ? { right: { label: display.commandLabel, unit: display.commandUnit } }
           : {}),
       },
       series: [
         {
           id: 'raw',
-          label: recording.responseLabel,
+          label: display.responseLabel,
           yAxis: 'left',
           style: { color: '#62d9ff', lineWidth: 1.5 },
         },
         ...(showCommand
           ? [{
               id: 'command',
-              label: recording.commandLabel,
+              label: display.commandLabel,
               yAxis: 'right' as const,
               style: { color: '#ff9f43', lineWidth: 1.25 },
             }]

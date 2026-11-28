@@ -46,6 +46,8 @@ export function parseDandisetInput(input: string): { id: string; version?: strin
   const value = input.trim()
   const identifier = /^(?:DANDI:)?(\d{6})$/i.exec(value)
   if (identifier?.[1]) return { id: identifier[1] }
+  const versionedIdentifier = /^DANDI:(\d{6})\/(\d+\.\d+\.\d+)$/i.exec(value)
+  if (versionedIdentifier) return { id: versionedIdentifier[1]!, version: versionedIdentifier[2]! }
   const url = URL.canParse(value) ? new URL(value) : null
   const match = url?.origin === 'https://dandiarchive.org' &&
     /^\/dandiset\/(\d{6})(?:\/([^/]+))?(?:\/files)?\/?$/.exec(url.pathname)
@@ -69,10 +71,11 @@ export async function loadDandiset(input: string, signal?: AbortSignal): Promise
   const summary = await getJson<{
     embargo_status?: string
     most_recent_published_version?: { version?: string } | null
+    draft_version?: { version?: string } | null
   }>(root, signal)
   if (summary.embargo_status !== 'OPEN') throw new Error('This Dandiset is not publicly accessible.')
-  const version = requestedVersion ?? summary.most_recent_published_version?.version
-  if (!version) throw new Error(`No published release. To open the public draft, enter https://dandiarchive.org/dandiset/${id}/draft`)
+  const version = requestedVersion ?? summary.most_recent_published_version?.version ?? summary.draft_version?.version
+  if (!version) throw new Error('No published release or public draft is available.')
 
   const assets = new Map<string, DandisetAsset>()
   const endpoint = new URL(`versions/${version}/assets/`, root)
@@ -95,7 +98,8 @@ export async function loadDandiset(input: string, signal?: AbortSignal): Promise
       const types = new Set(metadata?.variableMeasured?.map(({ value }) => value))
       const currentClamp = types.has('CurrentClampSeries') || types.has('IZeroClampSeries')
       const voltageClamp = types.has('VoltageClampSeries')
-      const recordingMode = currentClamp === voltageClamp ? null : currentClamp ? 'Current clamp' : 'Voltage clamp'
+      const recordingMode = currentClamp && voltageClamp ? 'Mixed clamp'
+        : currentClamp ? 'Current clamp' : voltageClamp ? 'Voltage clamp' : null
       assets.set(asset_id, {
         row: {
           stem: asset_id, file: path, size, asset_id, dandiset_id: id, raw_nwb_url: url,

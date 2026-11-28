@@ -59,6 +59,7 @@ export interface SanPyPackageCollection {
   nicepool_tables: SanPyPackageNicePoolTableDecl[]
   per_file_param_files: Record<string, string>
   raw_nwb: Record<string, string>
+  dandiset?: { url?: string }
   /** Package-level signal-viewer scatter defs (shared by every NWB). */
   trace_overlays: string
   n_files_listed: number

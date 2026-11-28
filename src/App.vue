@@ -24,6 +24,7 @@ import { abortError, isAbortError, throwIfAborted } from './data/abortError'
 import { catalogNeurosiftUrl, neurosiftSweepUrl } from './data/neurosiftLinks'
 import type { NwbDownloadUpdate } from './data/nwbRangeSession'
 import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
+import { clampDisplay } from './data/packageNwbIcephys'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
@@ -86,6 +87,15 @@ const source = ref<LoadedSanPyCollection | null>(null)
 const packageSource = ref<LoadedSanPyPackage | null>(null)
 const dandiset = ref<LoadedDandiset | null>(null)
 const dandisetInput = ref('')
+const loadedDandisetUrl = computed(() => {
+  const remote = dandiset.value
+  const value = remote
+    ? `https://dandiarchive.org/dandiset/${remote.id}/${remote.version}`
+    : packageSource.value?.collection.dandiset?.url
+  if (typeof value !== 'string' || !URL.canParse(value)) return null
+  const url = new URL(value)
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+})
 const selectedDandiAsset = computed(() => dandiset.value?.assets.get(selectedStem.value ?? ''))
 const dandiRowSelectable = () => true
 const packageFile = ref<LoadedSanPyPackageFile | null>(null)
@@ -185,11 +195,11 @@ const resultsTitle = computed(() => {
 const rightAxisChoices = computed(() => {
   const choices: Array<{ value: RightAxisSignal; label: string }> = []
   if (packageNwb.value) {
-    const hasCommand = packageNwb.value.recording.sweeps.some((item) => item.stimulusName)
-    if (hasCommand) {
+    const selected = packageNwb.value.recording.sweeps[sweep.value]
+    if (selected?.stimulusName) {
       choices.push({
         value: 'command',
-        label: packageNwb.value.recording.commandLabel,
+        label: clampDisplay(selected.mode).commandLabel,
       })
     }
     if (!choices.length) choices.push({ value: 'none', label: 'None' })
@@ -334,7 +344,8 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
   throwIfAborted(signal)
   const recording = nwb.recording
   const count = recording.sweeps.length
-  if (!count) return
+  if (!count || recording.mode === 'mixed') return
+  const display = clampDisplay(recording.mode)
 
   const first = await nwb.readSweep(0, signal)
   throwIfAborted(signal)
@@ -343,7 +354,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
     label: `Sweep 1`,
     values: first.response,
     xStart: 0,
-    xStep: 1 / recording.rateHz,
+    xStep: 1 / recording.sweeps[0]!.rateHz,
     yAxis: 'left',
     style: sweepTraceStyle(0),
   }
@@ -352,7 +363,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
     xLabel: 'Time',
     xUnit: 's',
     yAxes: {
-      left: { label: recording.responseLabel, unit: recording.responseUnit },
+      left: { label: display.responseLabel, unit: display.responseUnit },
     },
   }
   await widget.setTraces([base], options)
@@ -368,7 +379,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
       label: `Sweep ${index + 1}`,
       values: samples.response,
       xStart: 0,
-      xStep: 1 / recording.rateHz,
+      xStep: 1 / recording.sweeps[index]!.rateHz,
       yAxis: 'left',
       style: sweepTraceStyle(index),
     })
@@ -653,11 +664,6 @@ async function selectPackageFile(
           if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
         },
       })
-      if (asset && nextNwb.recording.mode !== 'current_clamp') {
-        nextNwb.close()
-        nextNwb = null
-        throw new Error('This recording uses voltage clamp.')
-      }
     } catch (error) {
       if (isAbortError(error) || signal.aborted) throw abortError()
       packageNwbError.value = error instanceof Error ? error.message : String(error)
@@ -677,6 +683,7 @@ async function selectPackageFile(
     sweep.value = resolvedFocus.sweepIndex
     selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
+    if (nextNwb?.recording.mode === 'mixed') showAllSweeps.value = false
     rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
     if (nextNwb) {
       setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
@@ -686,9 +693,10 @@ async function selectPackageFile(
     }
     if (asset) {
       if (nextNwb) {
-        asset.row.recording_mode = 'Current clamp'
+        asset.row.recording_mode = nextNwb.recording.mode === 'mixed' ? 'Mixed clamp'
+          : nextNwb.recording.mode === 'voltage_clamp' ? 'Voltage clamp' : 'Current clamp'
         asset.row.sweeps = nextNwb.recording.sweeps.length
-        asset.row.sample_rate = nextNwb.recording.rateHz
+        asset.row.sample_rate = nextNwb.recording.rateHz ?? 'Varies by sweep'
       }
       experimentalMetadata.value = asset.experimentalMetadata
       fileMetadata.value = {
@@ -696,7 +704,7 @@ async function selectPackageFile(
         ...(nextNwb ? {
           'Clamp mode': nextNwb.recording.mode,
           Sweeps: nextNwb.recording.sweeps.length,
-          'Sample rate (Hz)': nextNwb.recording.rateHz,
+          'Sample rate (Hz)': nextNwb.recording.rateHz ?? 'Varies by sweep',
         } : {}),
       }
       return
@@ -966,10 +974,16 @@ const footerStatus = computed(() => {
     <header class="toolbar">
       <h1>SanPy Web</h1>
       <form class="dandiset-form" @submit.prevent="openRemoteDandiset">
-        <input v-model="dandisetInput" placeholder="001261 or DANDI URL" aria-label="Dandiset ID or URL" />
         <button :disabled="loading || !dandisetInput.trim()">Open Dandiset</button>
+        <input v-model="dandisetInput" placeholder="001261 or DANDI URL" aria-label="Dandiset ID or URL" />
       </form>
       <button :disabled="loading || !directoryPickerSupported()" @click="openFolder">Open local folder</button>
+      <div class="loaded-dandiset-url">
+        <a v-if="loadedDandisetUrl" :href="loadedDandisetUrl" :title="loadedDandisetUrl"
+          target="_blank" rel="noopener noreferrer" :aria-label="`Loaded Dandiset URL: ${loadedDandisetUrl}`">
+          {{ loadedDandisetUrl }}
+        </a>
+      </div>
       <label class="theme-switch">
         <Sun class="theme-switch__icon" :class="{ active: !darkTheme }" :size="16" aria-hidden="true" />
         <input v-model="darkTheme" type="checkbox" role="switch" aria-label="Use dark theme" />
@@ -1162,6 +1176,8 @@ const footerStatus = computed(() => {
                 <input
                   type="checkbox"
                   :checked="showAllSweeps"
+                  :disabled="packageNwb.recording.mode === 'mixed'"
+                  :title="packageNwb.recording.mode === 'mixed' ? 'Mixed clamp sweeps use different units. View one sweep at a time.' : undefined"
                   @change="toggleAllSweeps"
                 />
                 All Sweeps
@@ -1214,7 +1230,7 @@ const footerStatus = computed(() => {
             </ResizableSection>
           </template>
           <div v-else-if="packageNwbError" class="empty" role="alert">
-            <p v-if="dandiset">Could not display this NWB. Dandiset viewing currently supports whole-cell current-clamp recordings.</p>
+            <p v-if="dandiset">Could not display this NWB. Dandiset viewing currently supports whole-cell current- and voltage-clamp sweeps with fixed-rate sampling.</p>
             <p>{{ packageNwbError }}</p>
           </div>
         </section>
@@ -1262,7 +1278,6 @@ const footerStatus = computed(() => {
     <footer class="app-footer">
       <span>{{ panelRecordingName === 'Recording' && !detailOpen ? 'No recording' : panelRecordingName }}</span>
       <span>Sweep {{ recording || packageNwb ? sweepNumber : '—' }}</span>
-      <span>Channel {{ recording ? channel + 1 : '—' }}</span>
       <span v-if="!dandiset">Peaks {{ peaks.length }}</span>
       <span class="app-footer__status" :class="{ error: error }">{{ footerStatus }}</span>
     </footer>
@@ -1270,6 +1285,10 @@ const footerStatus = computed(() => {
 </template>
 
 <style scoped>
+.toolbar h1 { margin-right: 0; white-space: nowrap; }
+.toolbar > button { white-space: nowrap; }
+.loaded-dandiset-url { flex: 1; min-width: 0; font-size: var(--font-small); }
+.loaded-dandiset-url a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
 .dandiset-form input { width: min(18vw, 210px); min-width: 0; }
 .dandiset-form button { white-space: nowrap; }
 :deep(tr.disabled) {
