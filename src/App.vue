@@ -27,11 +27,10 @@ import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
-import { loadSampleCatalog, type SanPySample } from './data/sampleCatalog'
 import { dandisetColumns, loadDandiset, type LoadedDandiset } from './data/dandisetLoader'
-import { openSanPyRoot } from './data/collectionEntry'
 import {
   catalogHasAnalysis,
+  loadSanPyPackage,
   loadSanPyPackageFile,
 } from './data/sanPyPackageLoader'
 import {
@@ -83,9 +82,6 @@ interface ViewerApi {
 const SELECTED_SWEEP_COLOR = '#62d9ff'
 const OTHER_SWEEP_COLOR = 'rgba(98, 217, 255, 0.28)'
 
-const url = ref(new URLSearchParams(location.search).get('collection') ?? '')
-const samples = ref<SanPySample[]>([])
-const catalogError = ref<string | null>(null)
 const source = ref<LoadedSanPyCollection | null>(null)
 const packageSource = ref<LoadedSanPyPackage | null>(null)
 const dandiset = shallowRef<LoadedDandiset | null>(null)
@@ -421,16 +417,6 @@ function clearDetailState(): void {
   selectedPeakId.value = null
 }
 
-async function openZarrCollection(next: LoadedSanPyCollection): Promise<void> {
-  dandiset.value = null
-  packageSource.value = null
-  packageFile.value = null
-  source.value = next
-  clearDetailState()
-  const first = next.collection.members[0]
-  if (first) await selectRecording(first.id)
-}
-
 async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
   dandiset.value = null
   source.value = null
@@ -475,38 +461,12 @@ function selectPackageNicePoolTable(id: string): void {
   syncNicePoolFromMainGui(selectedPeakId.value ? 'spike' : 'file')
 }
 
-async function openRoot(
-  root: string | URL,
-  resourceFetch?: Parameters<typeof openSanPyRoot>[1],
-): Promise<void> {
-  const opened = await openSanPyRoot(root, resourceFetch)
-  if (opened.kind === 'zarr') await openZarrCollection(opened.loaded)
-  else await openPackageCollection(opened.loaded)
-}
-
-async function openUrl(): Promise<void> {
-  if (!url.value.trim()) return
-  await perform(async () => {
-    await openRoot(url.value)
-    const href = source.value?.root.href ?? packageSource.value?.root.href
-    if (href) {
-      const page = new URL(location.href)
-      page.searchParams.set('collection', href)
-      history.replaceState(null, '', page)
-    }
-  })
-}
-
-async function openSample(event: Event): Promise<void> {
-  url.value = (event.target as HTMLSelectElement).value
-  await openUrl()
-}
-
 async function openFolder(): Promise<void> {
   await perform(async () => {
     const handle = await pickTraceCollection()
     const root = new URL(`https://local.sanpy/${encodeURIComponent(handle.name)}/`)
-    await openRoot(root, createDirectoryFetch(handle, root))
+    const collection = await loadSanPyPackage(root, createDirectoryFetch(handle, root))
+    await openPackageCollection(collection)
     const page = new URL(location.href)
     page.searchParams.delete('collection')
     history.replaceState(null, '', page)
@@ -695,7 +655,7 @@ async function selectPackageFile(
       if (asset && nextNwb.recording.mode !== 'current_clamp') {
         nextNwb.close()
         nextNwb = null
-        throw new Error('Dandiset mode displays whole-cell current-clamp recordings.')
+        throw new Error('This recording uses voltage clamp.')
       }
     } catch (error) {
       if (isAbortError(error) || signal.aborted) throw abortError()
@@ -981,20 +941,6 @@ const footerStatus = computed(() => {
   }
 })
 
-async function initialize(): Promise<void> {
-  const explicitCollection = Boolean(url.value)
-  if (explicitCollection) void openUrl()
-  try {
-    samples.value = await loadSampleCatalog()
-  } catch (reason) {
-    catalogError.value = reason instanceof Error ? reason.message : String(reason)
-  }
-  if (!explicitCollection && samples.value[0]) {
-    url.value = samples.value[0].url
-    await openUrl()
-  }
-}
-void initialize()
 </script>
 
 <template>
@@ -1013,21 +959,6 @@ void initialize()
   >
     <header class="toolbar">
       <h1>SanPy Web</h1>
-      <label v-if="samples.length" class="sample-picker">
-        Sample
-        <select
-          :value="samples.some((sample) => sample.url === url) ? url : ''"
-          :disabled="loading"
-          @change="openSample"
-        >
-          <option value="" disabled>Choose a sample…</option>
-          <option v-for="sample in samples" :key="sample.url" :value="sample.url">{{ sample.name }}</option>
-        </select>
-      </label>
-      <form @submit.prevent="openUrl">
-        <input v-model="url" type="url" placeholder="https://…/sample.sanpy/" aria-label="Trace collection URL" />
-        <button :disabled="loading || !url">Open URL</button>
-      </form>
       <form class="dandiset-form" @submit.prevent="openRemoteDandiset">
         <input v-model="dandisetInput" placeholder="001261 or DANDI URL" aria-label="Dandiset ID or URL" />
         <button :disabled="loading || !dandisetInput.trim()">Open Dandiset</button>
@@ -1092,9 +1023,6 @@ void initialize()
     />
     <main class="app-main">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <p v-else-if="catalogError && !collectionOpen" class="catalog-warning" role="status">
-        Sample catalog unavailable. You can still open a URL or local folder.
-      </p>
       <template v-if="source">
         <ResizableSection label="Resize collection table" :initial-height="160" :maximum-height="600">
           <section class="collection">
@@ -1279,16 +1207,15 @@ void initialize()
               </SignalViewerWidget>
             </ResizableSection>
           </template>
-          <p v-else-if="packageNwbError" class="empty">{{ packageNwbError }}</p>
+          <div v-else-if="packageNwbError" class="empty" role="alert">
+            <p v-if="dandiset">Could not display this NWB. Dandiset viewing currently supports whole-cell current-clamp recordings.</p>
+            <p>{{ packageNwbError }}</p>
+          </div>
         </section>
       </template>
       <section v-else class="welcome">
-        <h2>Open a SanPy collection</h2>
-        <p>
-          Load a hosted SanPy Zarr (<code>format: sanpy-zarr</code>) or SanPy package
-          (<code>format: sanpy-package</code>) URL, or choose a local folder that contains
-          <code>collection.json</code>.
-        </p>
+        <h2>Open a recording collection</h2>
+        <p>Enter a public DANDI ID or URL, or choose the local folder that contains your <code>sanpy/</code> package.</p>
       </section>
     </main>
     <div
