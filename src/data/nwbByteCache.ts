@@ -1,20 +1,24 @@
 /**
  * Persistent full-file NWB byte cache (Cache API when available).
  *
- * One keying scheme for remote DANDI assets and full-file opens. Range Workers
- * keep an in-memory chunk map only; when every chunk is present they write the
- * assembled full file here so the next open is a cache hit. Partial/aborted
- * fills are never stored.
+ * Keys must be ``http:`` / ``https:`` URLs — Chromium ``cache.put`` rejects
+ * other schemes (errors were previously swallowed, so nothing was stored).
+ *
+ * Range Workers may still assemble a full file and write here when fill
+ * completes; Mode 1 currently prefers one full-file fetch on cache miss.
  */
 
-const CACHE_NAME = 'sanpy-web-nwb-v1'
+const CACHE_NAME = 'sanpy-web-nwb-v2'
+
+/** Synthetic origin for Cache API request keys (not fetched). */
+const CACHE_ORIGIN = 'https://sanpy-web.local'
 
 function cacheAvailable(): boolean {
   return typeof caches !== 'undefined'
 }
 
 /**
- * Build a stable cache key for one NWB asset.
+ * Build a stable Cache API key for one NWB asset.
  *
  * @param options.assetId - DANDI asset UUID when known
  * @param options.url - Absolute download URL
@@ -22,9 +26,9 @@ function cacheAvailable(): boolean {
 export function nwbCacheKey(options: { assetId?: string | null; url: string }): string {
   const assetId = options.assetId?.trim()
   if (assetId) {
-    return `sanpy-nwb:asset:${assetId}`
+    return `${CACHE_ORIGIN}/nwb/asset/${encodeURIComponent(assetId)}`
   }
-  return `sanpy-nwb:url:${options.url}`
+  return `${CACHE_ORIGIN}/nwb/url/${encodeURIComponent(options.url)}`
 }
 
 /**

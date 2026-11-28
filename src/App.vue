@@ -640,7 +640,7 @@ async function selectPackageFile(
       try {
         nextNwb = await PackageNwbFile.open(nwbUrl, collection.fetch, controller.signal, {
           assetId: next.assetId,
-          onRangeFallback: (detail) => {
+          onFullFileDownload: (detail) => {
             setLoadingDetail(`${detail} — ${label}`)
           },
         })

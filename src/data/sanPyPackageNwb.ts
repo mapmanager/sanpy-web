@@ -3,8 +3,7 @@
 import type { ResourceFetch } from '../models/traceCollection'
 import { abortError, throwIfAborted } from './abortError'
 import { nwbCacheKey, readNwbBytes, writeNwbBytes } from './nwbByteCache'
-import { fetchDandiAssetContentSize } from './nwbDandiUrl'
-import { NwbRangeSession } from './nwbRangeSession'
+import type { NwbRangeSession } from './nwbRangeSession'
 import {
   readSweepSamples,
   recordingFromHandle,
@@ -57,11 +56,11 @@ type RangeBackend = {
 /**
  * Open an icephys NWB for plotting.
  *
- * Order: Cache API hit → full-file open on the page thread. Otherwise http(s)
- * opens via a Range Worker (first paint after metadata + sweep 0); the same
- * Worker keeps filling byte chunks until complete or {@link close}, then writes
- * the assembled file into the Cache API. Range open failure falls back to one
- * full-file fetch + cache write.
+ * Order: Cache API hit → bytes backend. On miss: one full-file download, cache
+ * write, bytes backend. HTTP Range / Worker streaming remains in-tree
+ * ({@link NwbRangeSession}) but is not the Mode 1 default — progressive Range
+ * first-paint was snappy for sweep 0, then made later sweeps and revisit-cache
+ * unreliable against DANDI (chunked sync XHR + fill abort on row change).
  */
 export class PackageNwbFile {
   readonly recording: PackageNwbRecording
@@ -85,8 +84,8 @@ export class PackageNwbFile {
    * @param url - Absolute NWB URL
    * @param resourceFetch - Fetch implementation (supports folder handles)
    * @param signal - Optional abort signal
-   * @param options.assetId - Optional DANDI asset id for cache keys + contentSize
-   * @param options.onRangeFallback - Called before full-file fetch after Range fails
+   * @param options.assetId - Optional DANDI asset id for stable cache keys
+   * @param options.onFullFileDownload - Called before the cache-miss full fetch
    */
   static async open(
     url: URL,
@@ -94,7 +93,7 @@ export class PackageNwbFile {
     signal?: AbortSignal,
     options?: {
       assetId?: string | null
-      onRangeFallback?: (detail: string) => void
+      onFullFileDownload?: (detail: string) => void
     },
   ): Promise<PackageNwbFile> {
     throwIfAborted(signal)
@@ -105,25 +104,7 @@ export class PackageNwbFile {
       return PackageNwbFile.openFromBytes(cached, url.href, signal)
     }
 
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      const assetId = options?.assetId?.trim() || null
-      const fileSize = assetId ? await fetchDandiAssetContentSize(assetId, signal) : null
-      throwIfAborted(signal)
-      try {
-        const session = await NwbRangeSession.open(url.href, key, signal, { fileSize })
-        throwIfAborted(signal)
-        return new PackageNwbFile(session.recording, { kind: 'range', session })
-      } catch (error) {
-        throwIfAborted(signal)
-        if (signal?.aborted) throw abortError()
-        // Range unsupported / probe failure → full download once.
-        const reason = error instanceof Error ? error.message : String(error)
-        console.warn('NWB Range open failed; falling back to full-file fetch.', error)
-        options?.onRangeFallback?.(
-          `Range unavailable; downloading full NWB (${reason})`,
-        )
-      }
-    }
+    options?.onFullFileDownload?.('Downloading full NWB…')
 
     const buffer = await fetchFullNwbBytes(url, resourceFetch, signal)
     throwIfAborted(signal)

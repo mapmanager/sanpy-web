@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nwbCacheKey } from '../src/data/nwbByteCache'
 import { fetchDandiAssetContentSize, isDandiApiDownloadUrl } from '../src/data/nwbDandiUrl'
 import { parseContentRangeTotal } from '../src/data/nwbRangeMount'
+
+describe('nwbCacheKey', () => {
+  it('uses https Cache API keys for asset and url forms', () => {
+    const asset = nwbCacheKey({
+      assetId: '6c35e5a1-bbbd-442e-87be-5428005e1c7b',
+      url: 'https://dandiarchive.s3.amazonaws.com/blobs/a.nwb',
+    })
+    expect(asset.startsWith('https://')).toBe(true)
+    expect(asset).toContain('/nwb/asset/')
+    expect(() => new Request(asset)).not.toThrow()
+
+    const byUrl = nwbCacheKey({
+      assetId: null,
+      url: 'https://example.test/file.nwb',
+    })
+    expect(byUrl.startsWith('https://')).toBe(true)
+    expect(byUrl).toContain('/nwb/url/')
+    expect(() => new Request(byUrl)).not.toThrow()
+  })
+})
 
 describe('parseContentRangeTotal', () => {
   it('parses DANDI/S3 Content-Range totals', () => {
