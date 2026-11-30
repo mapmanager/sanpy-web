@@ -67,6 +67,32 @@ describe('mixed-clamp NWB sweeps', () => {
         left: { label: 'Im', unit: 'nA' }, right: { label: 'Vcmd', unit: 'mV' },
       },
     })
+    const stimulus = new SanPyPackageSignalSource(
+      { recording, isClosed: false } as PackageNwbFile,
+      0,
+      'none',
+      'stimulus',
+    )
+    expect(await stimulus.describe()).toMatchObject({
+      sampleCount: 2,
+      xStep: 1 / 50_000,
+      yAxes: { left: { label: 'I', unit: 'pA' } },
+      series: [{ id: 'command', yAxis: 'left' }],
+    })
+    await expect(
+      new SanPyPackageSignalSource(
+        {
+          recording: {
+            ...recording,
+            sweeps: [{ ...recording.sweeps[0]!, stimulusName: null }],
+          },
+          isClosed: false,
+        } as PackageNwbFile,
+        0,
+        'none',
+        'stimulus',
+      ).describe(),
+    ).rejects.toThrow('has no stimulus series')
   })
 })
 

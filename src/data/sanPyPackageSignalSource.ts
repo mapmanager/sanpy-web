@@ -11,15 +11,31 @@ import { clampDisplay } from './packageNwbIcephys'
 import type { PackageNwbFile } from './sanPyPackageNwb'
 import type { RightAxisSignal } from './sanPyZarrSignalSource'
 
+/** Which series the package plot shows on the left Y-axis. */
+export type PackageLeftSeries = 'response' | 'stimulus'
+
 export class SanPyPackageSignalSource implements SignalSource {
   readonly #nwb: PackageNwbFile
   readonly #sweep: number
   readonly #rightAxisSignal: RightAxisSignal
+  readonly #leftSeries: PackageLeftSeries
 
-  constructor(nwb: PackageNwbFile, sweep: number, rightAxisSignal: RightAxisSignal = 'command') {
+  /**
+   * @param nwb - Open package NWB handle
+   * @param sweep - Zero-based sweep index
+   * @param rightAxisSignal - Optional right-axis series when left is response
+   * @param leftSeries - Left-axis series (response or stimulus/command)
+   */
+  constructor(
+    nwb: PackageNwbFile,
+    sweep: number,
+    rightAxisSignal: RightAxisSignal = 'command',
+    leftSeries: PackageLeftSeries = 'response',
+  ) {
     this.#nwb = nwb
     this.#sweep = sweep
     this.#rightAxisSignal = rightAxisSignal
+    this.#leftSeries = leftSeries
   }
 
   async describe(signal?: AbortSignal): Promise<SignalDescription> {
@@ -29,6 +45,28 @@ export class SanPyPackageSignalSource implements SignalSource {
     const sweep = recording.sweeps[this.#sweep]
     if (!sweep) throw new Error(`Unknown sweep index ${this.#sweep}`)
     const display = clampDisplay(sweep.mode)
+    if (this.#leftSeries === 'stimulus') {
+      if (!sweep.stimulusName) throw new Error(`Sweep ${this.#sweep} has no stimulus series`)
+      return {
+        id: `${recording.path}:${this.#sweep}:stimulus`,
+        sampleCount: sweep.sampleCount,
+        xStart: 0,
+        xStep: 1 / sweep.rateHz,
+        xLabel: 'Time',
+        xUnit: 's',
+        yAxes: {
+          left: { label: display.commandLabel, unit: display.commandUnit },
+        },
+        series: [
+          {
+            id: 'command',
+            label: display.commandLabel,
+            yAxis: 'left',
+            style: { color: '#ff9f43', lineWidth: 1.5 },
+          },
+        ],
+      }
+    }
     const showCommand = this.#rightAxisSignal === 'command' && sweep.stimulusName !== null
     return {
       id: `${recording.path}:${this.#sweep}:${this.#rightAxisSignal}`,

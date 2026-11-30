@@ -128,6 +128,7 @@ const error = ref<string | null>(null)
 const darkTheme = ref(true)
 const theme = computed<'dark' | 'light'>(() => (darkTheme.value ? 'dark' : 'light'))
 const viewer = ref<ViewerApi | null>(null)
+const stimulusViewer = ref<ViewerApi | null>(null)
 const derivativeViewer = ref<ViewerApi | null>(null)
 const nicePoolOpen = ref(false)
 const NICEPOOL_MIN_WIDTH = 0
@@ -148,9 +149,11 @@ const detectionParametersOpen = ref(false)
 const detectionParameters = ref<Record<string, unknown>>({})
 const detectionParameterDefinitions = ref<MetadataDefinitions>({})
 const analysisResultDefinitions = ref<AnalysisResultDefinitions>({})
-const rightAxisSignal = ref<RightAxisSignal>('command')
+const rightAxisSignal = ref<RightAxisSignal>('none')
 /** Package NWB: overlay every response sweep (no command / right axis). */
 const showAllSweeps = ref(false)
+/** When true, show the stimulus (command) plot under the response plot. */
+const showStimulus = ref(true)
 /** When true, file changes keep the signal-viewer X viewport. */
 const holdXAxis = ref(false)
 /** Main GUI → NicePool selection for package tables. */
@@ -192,6 +195,9 @@ const resultsTitle = computed(() => {
   if (!packageSource.value) return 'Analysis results'
   return activePackageTable.value?.label ?? 'Analysis results'
 })
+const selectedSweepHasStimulus = computed(
+  () => packageNwb.value?.recording.sweeps[sweep.value]?.stimulusName != null,
+)
 const rightAxisChoices = computed(() => {
   const choices: Array<{ value: RightAxisSignal; label: string }> = []
   if (packageNwb.value) {
@@ -202,7 +208,7 @@ const rightAxisChoices = computed(() => {
         label: clampDisplay(selected.mode).commandLabel,
       })
     }
-    if (!choices.length) choices.push({ value: 'none', label: 'None' })
+    choices.push({ value: 'none', label: 'None' })
     return choices
   }
   if (recording.value?.command_channels[channel.value]) {
@@ -302,6 +308,22 @@ async function toggleAllSweeps(event: Event): Promise<void> {
   }
 }
 
+async function toggleStimulus(event: Event): Promise<void> {
+  showStimulus.value = (event.target as HTMLInputElement).checked
+  if (!packageNwb.value || !showStimulus.value) return
+  setLoadingDetail(`Loading ${packageFileLabel()} stimulus…`)
+  loading.value = true
+  try {
+    await nextTick()
+    configureViewer(stimulusViewer.value)
+    if (showAllSweeps.value) await reloadPackageOrZarrViewer(true)
+    else await setStimulusViewerSource(true)
+  } finally {
+    loading.value = false
+    setLoadingDetail(null)
+  }
+}
+
 /**
  * Single-flight viewer reload: abort the previous plot install before starting.
  *
@@ -312,6 +334,9 @@ async function reloadPackageOrZarrViewer(preserveViewport: boolean): Promise<voi
   const controller = new AbortController()
   viewerLoadController = controller
   try {
+    // File switches remount SignalViewerWidget with packageNwb; wait so ref exists.
+    await nextTick()
+    throwIfAborted(controller.signal)
     if (packageNwb.value && showAllSweeps.value) {
       await loadAllSweepsPlot(controller.signal)
       return
@@ -333,7 +358,34 @@ function sweepTraceStyle(sweepIndex: number): { color: string; lineWidth: number
 }
 
 /**
+ * Clear the stimulus plot when the current sweep has no command series.
+ *
+ * @param widget - Stimulus viewer API
+ * @param path - Recording path used in the empty source id
+ * @param display - Clamp labels when known
+ */
+async function clearStimulusViewer(
+  widget: ViewerApi,
+  path: string,
+  display: { commandLabel: string; commandUnit: string } | null,
+): Promise<void> {
+  await widget.setTraces([], {
+    id: `${path}:stimulus-empty`,
+    xLabel: 'Time',
+    xUnit: 's',
+    yAxes: {
+      left: {
+        label: display?.commandLabel ?? 'Stimulus',
+        unit: display?.commandUnit ?? '',
+      },
+    },
+  })
+  widget.resize()
+}
+
+/**
  * Load every response sweep into ``setTraces`` (progressive addTrace).
+ * When the Stimulus plot is visible, also overlay command traces (skip missing).
  *
  * @param signal - Abort when the user scrubs, toggles, or changes file
  */
@@ -346,6 +398,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
   const count = recording.sweeps.length
   if (!count || recording.mode === 'mixed') return
   const display = clampDisplay(recording.mode)
+  const stimulusWidget = showStimulus.value ? stimulusViewer.value : null
 
   const first = await nwb.readSweep(0, signal)
   throwIfAborted(signal)
@@ -370,6 +423,32 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
   widget.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: defaultOverlayPointId(selectedPeakId.value) })
   widget.resize()
 
+  let stimulusBaseSet = false
+  const stimulusOptions: InMemorySignalSourceOptions = {
+    id: `${recording.path}:all-sweeps-stimulus`,
+    xLabel: 'Time',
+    xUnit: 's',
+    yAxes: {
+      left: { label: display.commandLabel, unit: display.commandUnit },
+    },
+  }
+  if (stimulusWidget && first.command) {
+    await stimulusWidget.setTraces(
+      [{
+        id: 'sweep-0',
+        label: `Sweep 1`,
+        values: first.command,
+        xStart: 0,
+        xStep: 1 / recording.sweeps[0]!.rateHz,
+        yAxis: 'left',
+        style: sweepTraceStyle(0),
+      }],
+      stimulusOptions,
+    )
+    stimulusWidget.resize()
+    stimulusBaseSet = true
+  }
+
   for (let index = 1; index < count; index += 1) {
     throwIfAborted(signal)
     const samples = await nwb.readSweep(index, signal)
@@ -383,6 +462,27 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
       yAxis: 'left',
       style: sweepTraceStyle(index),
     })
+    if (stimulusWidget && samples.command) {
+      const stimTrace: SignalTrace = {
+        id: `sweep-${index}`,
+        label: `Sweep ${index + 1}`,
+        values: samples.command,
+        xStart: 0,
+        xStep: 1 / recording.sweeps[index]!.rateHz,
+        yAxis: 'left',
+        style: sweepTraceStyle(index),
+      }
+      if (!stimulusBaseSet) {
+        await stimulusWidget.setTraces([stimTrace], stimulusOptions)
+        stimulusWidget.resize()
+        stimulusBaseSet = true
+      } else {
+        await stimulusWidget.addTrace(stimTrace)
+      }
+    }
+  }
+  if (stimulusWidget && !stimulusBaseSet) {
+    await clearStimulusViewer(stimulusWidget, recording.path, display)
   }
 }
 
@@ -394,7 +494,17 @@ async function highlightAllSweepsSelection(): Promise<void> {
   const updates = nwb.recording.sweeps.map((_, index) =>
     widget.updateTrace(`sweep-${index}`, { style: sweepTraceStyle(index) }),
   )
-  await Promise.all(updates)
+  const stimulusWidget = showStimulus.value ? stimulusViewer.value : null
+  const stimulusUpdates = stimulusWidget
+    ? nwb.recording.sweeps.map(async (_, index) => {
+        try {
+          await stimulusWidget.updateTrace(`sweep-${index}`, { style: sweepTraceStyle(index) })
+        } catch {
+          // Sweep may lack stimulus and was skipped during All Sweeps load.
+        }
+      })
+    : []
+  await Promise.all([...updates, ...stimulusUpdates])
   widget.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: defaultOverlayPointId(selectedPeakId.value) })
 }
 
@@ -684,9 +794,13 @@ async function selectPackageFile(
     selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
     if (nextNwb?.recording.mode === 'mixed') showAllSweeps.value = false
-    rightAxisSignal.value = showAllSweeps.value ? 'none' : 'command'
+    rightAxisSignal.value = 'none'
     if (nextNwb) {
-      setLoadingDetail(`Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`)
+      setLoadingDetail(
+        showAllSweeps.value
+          ? `Loading ${label} all sweeps…`
+          : `Loading ${label} sweep ${resolvedFocus.sweepIndex + 1}…`,
+      )
       await reloadPackageOrZarrViewer(holdXAxis.value)
       throwIfAborted(signal)
       markPackageStemLoaded(stem)
@@ -765,6 +879,32 @@ async function setPrimaryViewerSource(widget: ViewerApi, preserveViewport: boole
   await setViewerSource(widget, traceSource, overlayOptions)
 }
 
+/**
+ * Install stimulus/command as the left series on the companion package plot.
+ *
+ * @param preserveViewport - Keep X viewport when true (prefer primary viewport when linked)
+ */
+async function setStimulusViewerSource(preserveViewport: boolean): Promise<void> {
+  const widget = stimulusViewer.value
+  const nwb = packageNwb.value
+  if (!widget || !nwb || !showStimulus.value) return
+  const sweepRef = nwb.recording.sweeps[sweep.value]
+  const display = sweepRef ? clampDisplay(sweepRef.mode) : null
+  if (!sweepRef?.stimulusName) {
+    await clearStimulusViewer(widget, nwb.recording.path, display)
+    return
+  }
+  const sharedViewport = preserveViewport
+    ? (viewer.value?.getViewport() ?? widget.getViewport())
+    : null
+  const traceSource = new SanPyPackageSignalSource(nwb, sweep.value, 'none', 'stimulus')
+  await setViewerSource(
+    widget,
+    traceSource,
+    sharedViewport ? { initialViewport: sharedViewport } : undefined,
+  )
+}
+
 async function updateViewer(preserveViewport = false, signal?: AbortSignal): Promise<void> {
   throwIfAborted(signal)
   if (!packageNwb.value && (!source.value || !recording.value || !recordingPath.value)) return
@@ -777,7 +917,10 @@ async function updateViewer(preserveViewport = false, signal?: AbortSignal): Pro
     rightAxisSignal.value = rightAxisChoices.value[0]!.value
   }
   if (packageNwb.value) {
-    await setPrimaryViewerSource(widget, preserveViewport)
+    await Promise.all([
+      setPrimaryViewerSource(widget, preserveViewport),
+      setStimulusViewerSource(preserveViewport),
+    ])
     throwIfAborted(signal)
     return
   }
@@ -830,10 +973,18 @@ watch(viewer, async (widget) => {
   configureViewer(widget)
   if (widget && packageNwb.value && !viewerLoadController) await reloadPackageOrZarrViewer(false)
 })
+watch(stimulusViewer, async (widget) => {
+  configureViewer(widget)
+  if (widget && packageNwb.value && showStimulus.value && !viewerLoadController) {
+    if (showAllSweeps.value) await reloadPackageOrZarrViewer(true)
+    else await setStimulusViewerSource(false)
+  }
+})
 watch(derivativeViewer, configureViewer)
 watch(theme, async (value) => {
   await nextTick()
   viewer.value?.setTheme(value)
+  stimulusViewer.value?.setTheme(value)
   derivativeViewer.value?.setTheme(value)
 })
 
@@ -1183,6 +1334,16 @@ const footerStatus = computed(() => {
                 All Sweeps
               </label>
               <label class="all-sweeps-toggle">
+                <input
+                  type="checkbox"
+                  :checked="showStimulus"
+                  :disabled="!showStimulus && !selectedSweepHasStimulus"
+                  :title="!selectedSweepHasStimulus ? 'This sweep has no stimulus series.' : undefined"
+                  @change="toggleStimulus"
+                />
+                Stimulus
+              </label>
+              <label class="all-sweeps-toggle">
                 <input v-model="holdXAxis" type="checkbox" />
                 Hold X
               </label>
@@ -1207,6 +1368,7 @@ const footerStatus = computed(() => {
                 ref="viewer"
                 class="signal-viewer"
                 @overlay-select="selectPeak"
+                @view-change="mirrorViewport(stimulusViewer, $event)"
               >
                 <template #options>
                   <fieldset>
@@ -1227,6 +1389,18 @@ const footerStatus = computed(() => {
                   </fieldset>
                 </template>
               </SignalViewerWidget>
+            </ResizableSection>
+            <ResizableSection
+              v-if="showStimulus"
+              label="Resize stimulus signal"
+              :initial-height="160"
+              :maximum-height="900"
+            >
+              <SignalViewerWidget
+                ref="stimulusViewer"
+                class="signal-viewer"
+                @view-change="mirrorViewport(viewer, $event)"
+              />
             </ResizableSection>
           </template>
           <div v-else-if="packageNwbError" class="empty" role="alert">
@@ -1272,6 +1446,7 @@ const footerStatus = computed(() => {
       :table-options="packageSource ? packageNicePoolTableOptions : null"
       :selected-table-id="packageSource ? packageNicePoolTableId : null"
       :package-selection="packageNicePoolSelection"
+      :package-selection-stem="selectedStem"
       @select="onResultsSelect"
       @select-table="selectPackageNicePoolTable"
     />

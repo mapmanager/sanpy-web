@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  adaptPackageSelectionForActivePlot,
+  nicePoolAggregateRowId,
   nicePoolSelectionFromMainGui,
   resolvePackageNicePoolSelection,
+  stemFromNicePoolSelection,
 } from '../src/data/sanPyPackageSelection'
 
 describe('resolvePackageNicePoolSelection', () => {
@@ -178,5 +181,99 @@ describe('nicePoolSelectionFromMainGui', () => {
         sweepIndex: 1,
       }),
     ).toEqual({ primaryRowId: 'recA:1', selectedRowIds: ['recA:1'] })
+  })
+})
+
+describe('stemFromNicePoolSelection', () => {
+  const spikeRows = [
+    { rowId: 'recA:0', stem: 'recA', spikeNumber: 0, sweep_id: 1 },
+    { rowId: 'recA:1', stem: 'recA', spikeNumber: 1, sweep_id: 1 },
+  ]
+
+  it('reads stem from a source spike row', () => {
+    expect(
+      stemFromNicePoolSelection({
+        selection: { primaryRowId: 'recA:0', selectedRowIds: ['recA:0', 'recA:1'] },
+        rows: spikeRows,
+        rowIdColumn: 'rowId',
+      }),
+    ).toBe('recA')
+  })
+
+  it('reads stem from an aggregate id', () => {
+    expect(
+      stemFromNicePoolSelection({
+        selection: {
+          primaryRowId: 'aggregate:stem:"recA"',
+          selectedRowIds: ['aggregate:stem:"recA"'],
+        },
+        rows: spikeRows,
+        rowIdColumn: 'rowId',
+      }),
+    ).toBe('recA')
+  })
+})
+
+describe('adaptPackageSelectionForActivePlot', () => {
+  const sourceSelection = {
+    primaryRowId: 'recA:0',
+    selectedRowIds: ['recA:0', 'recA:1', 'recA:2'],
+  }
+
+  it('keeps source ids when the active plot is source-level', () => {
+    expect(
+      adaptPackageSelectionForActivePlot({
+        selection: sourceSelection,
+        dataLevel: 'source',
+        groupByColumn: 'stem',
+        stem: 'recA',
+      }),
+    ).toEqual(sourceSelection)
+  })
+
+  it('maps file selection to the stem aggregate id when aggregate', () => {
+    const aggregateId = nicePoolAggregateRowId('stem', 'recA')
+    expect(
+      adaptPackageSelectionForActivePlot({
+        selection: sourceSelection,
+        dataLevel: 'aggregate',
+        groupByColumn: 'stem',
+        stem: 'recA',
+      }),
+    ).toEqual({ primaryRowId: aggregateId, selectedRowIds: [aggregateId] })
+  })
+
+  it('clears when aggregate but stem cannot be mapped', () => {
+    expect(
+      adaptPackageSelectionForActivePlot({
+        selection: sourceSelection,
+        dataLevel: 'aggregate',
+        groupByColumn: 'stem',
+        stem: null,
+      }),
+    ).toEqual({ primaryRowId: null, selectedRowIds: [] })
+  })
+
+  it('keeps stem aggregate when source selection is empty (empty sweep)', () => {
+    const aggregateId = nicePoolAggregateRowId('stem', 'recA')
+    expect(
+      adaptPackageSelectionForActivePlot({
+        selection: { primaryRowId: null, selectedRowIds: [] },
+        dataLevel: 'aggregate',
+        groupByColumn: 'stem',
+        stem: 'recA',
+      }),
+    ).toEqual({ primaryRowId: aggregateId, selectedRowIds: [aggregateId] })
+  })
+
+  it('clears when aggregate group column is not stem', () => {
+    expect(
+      adaptPackageSelectionForActivePlot({
+        selection: sourceSelection,
+        dataLevel: 'aggregate',
+        groupByColumn: 'cell_type',
+        stem: 'recA',
+      }),
+    ).toEqual({ primaryRowId: null, selectedRowIds: [] })
   })
 })

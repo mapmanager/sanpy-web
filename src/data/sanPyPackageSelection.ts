@@ -226,3 +226,85 @@ export function nicePoolSelectionFromMainGui(options: {
     selectedRowIds: sourceForStem,
   }
 }
+
+/** Empty NicePool selection (no primary, no rows). */
+const EMPTY_NICEPOOL_SELECTION: NicePoolSelection = {
+  primaryRowId: null,
+  selectedRowIds: [],
+}
+
+/**
+ * Build a NicePool aggregate row id for one group value.
+ *
+ * Matches NicePool ``aggregateId(groupColumn, value)``:
+ * ``aggregate:${groupColumn}:${JSON.stringify(value)}``.
+ *
+ * @param groupByColumn - Dataset aggregation group column
+ * @param value - Group value (e.g. catalog stem)
+ * @returns Aggregate row id
+ */
+export function nicePoolAggregateRowId(groupByColumn: string, value: string): string {
+  return `aggregate:${groupByColumn}:${JSON.stringify(value)}`
+}
+
+/**
+ * Resolve the catalog stem represented by a NicePool selection.
+ *
+ * @param options.selection - Current NicePool selection
+ * @param options.rows - Active table rows
+ * @param options.rowIdColumn - From ``*.dataset.json``
+ * @returns Stem, or ``null`` when it cannot be resolved
+ */
+export function stemFromNicePoolSelection(options: {
+  selection: NicePoolSelection
+  rows: ReadonlyArray<Record<string, unknown>>
+  rowIdColumn: string
+}): string | null {
+  const id = options.selection.primaryRowId ?? options.selection.selectedRowIds[0] ?? null
+  if (!id) return null
+
+  const aggregateStem = parseAggregateStem(id)
+  if (aggregateStem) return aggregateStem
+
+  const row = findRowById(options.rows, options.rowIdColumn, id)
+  if (row) return asNonemptyString(row.stem)
+
+  if (options.rows.some((candidate) => asNonemptyString(candidate.stem) === id)) {
+    return id
+  }
+
+  const separator = id.lastIndexOf(':')
+  if (separator <= 0) return null
+  const stem = id.slice(0, separator)
+  return stem || null
+}
+
+/**
+ * Adapt main-GUI → NicePool source selection for the active plot's data level.
+ *
+ * Aggregate plots draw points with aggregate ids. Source ids from
+ * ``nicePoolSelectionFromMainGui`` are kept for source-level plots; when the
+ * active plot is aggregate and grouped by ``stem``, replace with the stem's
+ * aggregate id. If stem or group column is missing, clear.
+ *
+ * @param options.selection - Source-id selection from the main GUI bridge
+ * @param options.dataLevel - Active plot ``dataLevel``
+ * @param options.groupByColumn - Dataset ``aggregation.groupByColumn`` when present
+ * @param options.stem - Catalog stem for the selection
+ * @returns Selection to pass to NicePool ``setSelection``
+ */
+export function adaptPackageSelectionForActivePlot(options: {
+  selection: NicePoolSelection
+  dataLevel: 'source' | 'aggregate'
+  groupByColumn: string | null | undefined
+  stem: string | null
+}): NicePoolSelection {
+  if (options.dataLevel !== 'aggregate') {
+    return options.selection
+  }
+  if (!options.stem || options.groupByColumn !== 'stem') {
+    return EMPTY_NICEPOOL_SELECTION
+  }
+  const rowId = nicePoolAggregateRowId('stem', options.stem)
+  return { primaryRowId: rowId, selectedRowIds: [rowId] }
+}

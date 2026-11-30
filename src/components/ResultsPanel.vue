@@ -15,6 +15,10 @@ import {
 import { nextTick, ref, watch } from 'vue'
 import { nicePoolDataset } from '../data/sanPyTable'
 import { packageNicePoolDataset } from '../data/sanPyPackageLoader'
+import {
+  adaptPackageSelectionForActivePlot,
+  stemFromNicePoolSelection,
+} from '../data/sanPyPackageSelection'
 import type { SanPyPackageDatasetConfig } from '../models/sanPyPackage'
 import type { AnalysisResultDefinitions } from '../models/traceCollection'
 registerNicePoolElement()
@@ -35,6 +39,11 @@ const props = defineProps<{
   selectedTableId?: string | null
   /** Main-GUI → NicePool selection (package tables). */
   packageSelection?: NicePoolSelection | null
+  /**
+   * Current catalog stem from the main GUI. Preferred for aggregate plots so
+   * empty-sweep source selections still highlight the file group.
+   */
+  packageSelectionStem?: string | null
 }>()
 const emit = defineEmits<{ select: [id: string]; selectTable: [id: string] }>()
 const element = ref<NicePoolElement | null>(null)
@@ -187,13 +196,40 @@ watch(() => props.selectedPeakId, (id) => {
   if (isPackageTable()) return
   element.value?.setPrimarySelection(id)
 })
-// Package path: App maps file/sweep/spike → pooled row ids.
+// Package path: App maps file/sweep/spike → pooled source row ids; adapt for
+// aggregate plots (file → aggregate:stem:"…") so the swarm highlights.
 watch(
-  () => props.packageSelection,
-  async (selection) => {
-    if (!isPackageTable() || !selection) return
+  () => [props.packageSelection, props.packageSelectionStem] as const,
+  async ([selection]) => {
+    if (!isPackageTable() || !selection || !element.value) return
     await nextTick()
-    element.value?.setSelection(plainJson(selection))
+    if (!element.value) return
+    const state = element.value.getState()
+    const active = state.plots[state.activePlotIndex]
+    const dataLevel = active?.dataLevel ?? 'source'
+    const stem =
+      props.packageSelectionStem
+      ?? stemFromNicePoolSelection({
+        selection,
+        rows: props.rows,
+        rowIdColumn: props.datasetConfig!.rowIdColumn,
+      })
+    const adapted = adaptPackageSelectionForActivePlot({
+      selection,
+      dataLevel,
+      groupByColumn: props.datasetConfig?.aggregation?.groupByColumn,
+      stem,
+    })
+    try {
+      element.value.setSelection(plainJson(adapted))
+    } catch (reason) {
+      // Aggregate id missing when the stem is filtered out of the active plot.
+      if (reason instanceof RangeError) {
+        element.value.setSelection({ primaryRowId: null, selectedRowIds: [] })
+        return
+      }
+      throw reason
+    }
   },
   { deep: true },
 )
