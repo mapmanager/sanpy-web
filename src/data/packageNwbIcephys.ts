@@ -28,6 +28,101 @@ export function clampDisplay(mode: PackageClampMode) {
     : { responseLabel: 'Im', responseUnit: 'nA', commandLabel: 'Vcmd', commandUnit: 'mV' }
 }
 
+/** Fixed toolbar order: I-Clamp then V-Clamp. */
+const CLAMP_MODE_ORDER: readonly PackageClampMode[] = ['current_clamp', 'voltage_clamp']
+
+/** Short sweep-toolbar label for a clamp mode. */
+export function clampModeLabel(mode: PackageClampMode): string {
+  return mode === 'current_clamp' ? 'I-Clamp' : 'V-Clamp'
+}
+
+/**
+ * Distinct clamp modes present in ``sweeps``, in fixed I-Clamp → V-Clamp order.
+ *
+ * @param sweeps - Sweep refs from an open recording
+ */
+export function availableClampModes(
+  sweeps: readonly Pick<PackageNwbSweepRef, 'mode'>[],
+): PackageClampMode[] {
+  const present = new Set(sweeps.map((sweep) => sweep.mode))
+  return CLAMP_MODE_ORDER.filter((mode) => present.has(mode))
+}
+
+/**
+ * Absolute ``sweepIndex`` values for one clamp mode (file order).
+ *
+ * @param sweeps - Sweep refs from an open recording
+ * @param mode - Mode to keep
+ */
+export function sweepsForMode(
+  sweeps: readonly PackageNwbSweepRef[],
+  mode: PackageClampMode,
+): number[] {
+  return sweeps.filter((sweep) => sweep.mode === mode).map((sweep) => sweep.sweepIndex)
+}
+
+/**
+ * Neighbor absolute index within a mode-filtered list, or null at an edge.
+ *
+ * @param indices - Absolute indices from {@link sweepsForMode}
+ * @param current - Current absolute sweep index
+ * @param delta - Step direction
+ */
+export function stepSweepInMode(
+  indices: readonly number[],
+  current: number,
+  delta: -1 | 1,
+): number | null {
+  if (!indices.length) return null
+  const position = indices.indexOf(current)
+  if (position < 0) return indices[0]!
+  const next = position + delta
+  if (next < 0 || next >= indices.length) return null
+  return indices[next]!
+}
+
+/**
+ * Keep ``target`` when it is in ``indices``; otherwise the nearest absolute index.
+ *
+ * @param indices - Absolute indices from {@link sweepsForMode}
+ * @param target - Requested absolute sweep index
+ */
+export function nearestSweepInMode(indices: readonly number[], target: number): number {
+  if (!indices.length) return target
+  if (indices.includes(target)) return target
+  let best = indices[0]!
+  let bestDistance = Math.abs(best - target)
+  for (const index of indices) {
+    const distance = Math.abs(index - target)
+    if (distance < bestDistance) {
+      best = index
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/**
+ * True when mode-filtered sweeps share one regular X grid (rate + length).
+ *
+ * Signal-viewer ``setTraces`` / ``addTrace`` require identical ``xStep`` and
+ * sample count; All Sweeps may run only when this is true.
+ *
+ * @param sweeps - Sweep refs from an open recording
+ * @param mode - Selected clamp mode
+ */
+export function modeSweepsShareSignalX(
+  sweeps: readonly PackageNwbSweepRef[],
+  mode: PackageClampMode,
+): boolean {
+  const selected = sweeps.filter((sweep) => sweep.mode === mode)
+  if (!selected.length) return false
+  const first = selected[0]!
+  return selected.every(
+    (sweep) => sweep.rateHz === first.rateHz && sweep.sampleCount === first.sampleCount,
+  )
+}
+
 export interface PackageNwbSweepSamples {
   response: Float64Array
   command: Float64Array | null

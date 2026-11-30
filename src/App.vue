@@ -24,7 +24,16 @@ import { abortError, isAbortError, throwIfAborted } from './data/abortError'
 import { catalogNeurosiftUrl, neurosiftSweepUrl } from './data/neurosiftLinks'
 import type { NwbDownloadUpdate } from './data/nwbRangeSession'
 import { PackageNwbFile, resolvePackageNwbSource } from './data/sanPyPackageNwb'
-import { clampDisplay } from './data/packageNwbIcephys'
+import {
+  availableClampModes,
+  clampDisplay,
+  clampModeLabel,
+  modeSweepsShareSignalX,
+  nearestSweepInMode,
+  stepSweepInMode,
+  sweepsForMode,
+  type PackageClampMode,
+} from './data/packageNwbIcephys'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
@@ -152,6 +161,8 @@ const analysisResultDefinitions = ref<AnalysisResultDefinitions>({})
 const rightAxisSignal = ref<RightAxisSignal>('none')
 /** Package NWB: overlay every response sweep (no command / right axis). */
 const showAllSweeps = ref(false)
+/** Package NWB: clamp mode for sweep nav / All Sweeps (always set while an NWB is open). */
+const selectedClampMode = ref<PackageClampMode | null>(null)
 /** When true, show the stimulus (command) plot under the response plot. */
 const showStimulus = ref(true)
 /** When true, file changes keep the signal-viewer X viewport. */
@@ -169,6 +180,33 @@ const panelRecordingName = computed(
   () => recording.value?.name ?? packageFile.value?.fileName ?? String(selectedDandiAsset.value?.row.file ?? 'Recording'),
 )
 const packageSweepCount = computed(() => packageNwb.value?.recording.sweeps.length ?? 0)
+const packageClampModes = computed(() =>
+  packageNwb.value ? availableClampModes(packageNwb.value.recording.sweeps) : [],
+)
+const packageModeSweepIndices = computed(() => {
+  const nwb = packageNwb.value
+  const mode = selectedClampMode.value
+  if (!nwb || !mode) return [] as number[]
+  return sweepsForMode(nwb.recording.sweeps, mode)
+})
+const canPackageSweepPrev = computed(
+  () => stepSweepInMode(packageModeSweepIndices.value, sweep.value, -1) != null,
+)
+const canPackageSweepNext = computed(
+  () => stepSweepInMode(packageModeSweepIndices.value, sweep.value, 1) != null,
+)
+/** All Sweeps needs one shared xStep + length (signal-viewer in-memory contract). */
+const packageAllSweepsCompatible = computed(() => {
+  const nwb = packageNwb.value
+  const mode = selectedClampMode.value
+  if (!nwb || !mode) return false
+  return modeSweepsShareSignalX(nwb.recording.sweeps, mode)
+})
+const packageAllSweepsTitle = computed(() =>
+  packageAllSweepsCompatible.value
+    ? undefined
+    : 'All Sweeps needs matching sample rate and length within the selected mode.',
+)
 /** Neurosift file URL + ``tab=/acquisition/{responseName}`` for the current sweep. */
 const packageFileNeurosiftUrl = computed(() =>
   catalogNeurosiftUrl(packageFile.value?.neurosiftUrl ?? selectedDandiAsset.value?.row.neurosift_url),
@@ -242,7 +280,12 @@ function setLoadingDetail(detail: string | null): void {
 }
 
 async function selectSweep(value: number): Promise<void> {
-  sweepNumber.value = value
+  if (packageNwb.value && selectedClampMode.value) {
+    const requested = Math.min(packageSweepCount.value, Math.max(1, Math.trunc(value))) - 1
+    sweep.value = nearestSweepInMode(packageModeSweepIndices.value, requested)
+  } else {
+    sweepNumber.value = value
+  }
   selectedPeakId.value = null
   if (packageNwb.value && showAllSweeps.value) {
     setLoadingDetail(`Loading ${packageFileLabel()} sweep ${value}…`)
@@ -291,7 +334,13 @@ function syncNicePoolFromMainGui(mode: MainGuiSelectionMode): void {
 }
 
 async function toggleAllSweeps(event: Event): Promise<void> {
-  showAllSweeps.value = (event.target as HTMLInputElement).checked
+  const enabled = (event.target as HTMLInputElement).checked
+  if (enabled && !packageAllSweepsCompatible.value) {
+    ;(event.target as HTMLInputElement).checked = false
+    showAllSweeps.value = false
+    return
+  }
+  showAllSweeps.value = enabled
   if (!packageNwb.value) return
   if (showAllSweeps.value) rightAxisSignal.value = 'none'
   setLoadingDetail(
@@ -306,6 +355,22 @@ async function toggleAllSweeps(event: Event): Promise<void> {
     loading.value = false
     setLoadingDetail(null)
   }
+}
+
+async function changeClampMode(event: Event): Promise<void> {
+  if (!packageNwb.value) return
+  const mode = (event.target as HTMLSelectElement).value as PackageClampMode
+  selectedClampMode.value = mode
+  showAllSweeps.value = false
+  const first = packageModeSweepIndices.value[0]
+  if (first == null) return
+  await selectSweep(first + 1)
+}
+
+async function stepPackageSweep(delta: -1 | 1): Promise<void> {
+  const next = stepSweepInMode(packageModeSweepIndices.value, sweep.value, delta)
+  if (next == null) return
+  await selectSweep(next + 1)
 }
 
 async function toggleStimulus(event: Event): Promise<void> {
@@ -392,27 +457,31 @@ async function clearStimulusViewer(
 async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
   const nwb = packageNwb.value
   const widget = viewer.value
-  if (!nwb || !widget) return
+  const mode = selectedClampMode.value
+  if (!nwb || !widget || !mode) return
   throwIfAborted(signal)
   const recording = nwb.recording
-  const count = recording.sweeps.length
-  if (!count || recording.mode === 'mixed') return
-  const display = clampDisplay(recording.mode)
+  if (!modeSweepsShareSignalX(recording.sweeps, mode)) return
+  const indices = sweepsForMode(recording.sweeps, mode)
+  const firstIndex = indices[0]
+  if (firstIndex == null) return
+  const display = clampDisplay(mode)
   const stimulusWidget = showStimulus.value ? stimulusViewer.value : null
+  const firstRef = recording.sweeps[firstIndex]!
 
-  const first = await nwb.readSweep(0, signal)
+  const first = await nwb.readSweep(firstIndex, signal)
   throwIfAborted(signal)
   const base: SignalTrace = {
-    id: 'sweep-0',
-    label: `Sweep 1`,
+    id: `sweep-${firstIndex}`,
+    label: `Sweep ${firstIndex + 1}`,
     values: first.response,
     xStart: 0,
-    xStep: 1 / recording.sweeps[0]!.rateHz,
+    xStep: 1 / firstRef.rateHz,
     yAxis: 'left',
-    style: sweepTraceStyle(0),
+    style: sweepTraceStyle(firstIndex),
   }
   const options: InMemorySignalSourceOptions = {
-    id: `${recording.path}:all-sweeps`,
+    id: `${recording.path}:all-sweeps:${mode}`,
     xLabel: 'Time',
     xUnit: 's',
     yAxes: {
@@ -425,7 +494,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
 
   let stimulusBaseSet = false
   const stimulusOptions: InMemorySignalSourceOptions = {
-    id: `${recording.path}:all-sweeps-stimulus`,
+    id: `${recording.path}:all-sweeps-stimulus:${mode}`,
     xLabel: 'Time',
     xUnit: 's',
     yAxes: {
@@ -435,13 +504,13 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
   if (stimulusWidget && first.command) {
     await stimulusWidget.setTraces(
       [{
-        id: 'sweep-0',
-        label: `Sweep 1`,
+        id: `sweep-${firstIndex}`,
+        label: `Sweep ${firstIndex + 1}`,
         values: first.command,
         xStart: 0,
-        xStep: 1 / recording.sweeps[0]!.rateHz,
+        xStep: 1 / firstRef.rateHz,
         yAxis: 'left',
-        style: sweepTraceStyle(0),
+        style: sweepTraceStyle(firstIndex),
       }],
       stimulusOptions,
     )
@@ -449,16 +518,17 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
     stimulusBaseSet = true
   }
 
-  for (let index = 1; index < count; index += 1) {
+  for (const index of indices.slice(1)) {
     throwIfAborted(signal)
     const samples = await nwb.readSweep(index, signal)
     throwIfAborted(signal)
+    const sweepRef = recording.sweeps[index]!
     await widget.addTrace({
       id: `sweep-${index}`,
       label: `Sweep ${index + 1}`,
       values: samples.response,
       xStart: 0,
-      xStep: 1 / recording.sweeps[index]!.rateHz,
+      xStep: 1 / sweepRef.rateHz,
       yAxis: 'left',
       style: sweepTraceStyle(index),
     })
@@ -468,7 +538,7 @@ async function loadAllSweepsPlot(signal: AbortSignal): Promise<void> {
         label: `Sweep ${index + 1}`,
         values: samples.command,
         xStart: 0,
-        xStep: 1 / recording.sweeps[index]!.rateHz,
+        xStep: 1 / sweepRef.rateHz,
         yAxis: 'left',
         style: sweepTraceStyle(index),
       }
@@ -491,12 +561,13 @@ async function highlightAllSweepsSelection(): Promise<void> {
   const nwb = packageNwb.value
   const widget = viewer.value
   if (!nwb || !widget) return
-  const updates = nwb.recording.sweeps.map((_, index) =>
+  const indices = packageModeSweepIndices.value
+  const updates = indices.map((index) =>
     widget.updateTrace(`sweep-${index}`, { style: sweepTraceStyle(index) }),
   )
   const stimulusWidget = showStimulus.value ? stimulusViewer.value : null
   const stimulusUpdates = stimulusWidget
-    ? nwb.recording.sweeps.map(async (_, index) => {
+    ? indices.map(async (index) => {
         try {
           await stimulusWidget.updateTrace(`sweep-${index}`, { style: sweepTraceStyle(index) })
         } catch {
@@ -514,6 +585,7 @@ function closePackageNwb(): void {
   viewerLoadController = null
   packageNwb.value?.close()
   packageNwb.value = null
+  selectedClampMode.value = null
 }
 
 function clearDetailState(): void {
@@ -793,7 +865,16 @@ async function selectPackageFile(
     sweep.value = resolvedFocus.sweepIndex
     selectedPeakId.value = resolvedFocus.spikeNumber
     channel.value = 0
-    if (nextNwb?.recording.mode === 'mixed') showAllSweeps.value = false
+    selectedClampMode.value = nextNwb?.recording.sweeps[resolvedFocus.sweepIndex]?.mode
+      ?? nextNwb?.recording.sweeps[0]?.mode
+      ?? null
+    if (nextNwb && selectedClampMode.value) {
+      const modeIndices = sweepsForMode(nextNwb.recording.sweeps, selectedClampMode.value)
+      sweep.value = nearestSweepInMode(modeIndices, resolvedFocus.sweepIndex)
+      if (!modeSweepsShareSignalX(nextNwb.recording.sweeps, selectedClampMode.value)) {
+        showAllSweeps.value = false
+      }
+    }
     rightAxisSignal.value = 'none'
     if (nextNwb) {
       setLoadingDetail(
@@ -1297,10 +1378,10 @@ const footerStatus = computed(() => {
               <button
                 type="button"
                 class="sweep-step"
-                :disabled="sweepNumber <= 1"
+                :disabled="!canPackageSweepPrev"
                 aria-label="Previous sweep"
                 title="Previous sweep"
-                @click="selectSweep(sweepNumber - 1)"
+                @click="stepPackageSweep(-1)"
               >
                 &lt;
               </button>
@@ -1316,19 +1397,31 @@ const footerStatus = computed(() => {
               <button
                 type="button"
                 class="sweep-step"
-                :disabled="sweepNumber >= packageSweepCount"
+                :disabled="!canPackageSweepNext"
                 aria-label="Next sweep"
                 title="Next sweep"
-                @click="selectSweep(sweepNumber + 1)"
+                @click="stepPackageSweep(1)"
               >
                 &gt;
               </button>
               <label class="all-sweeps-toggle">
+                <span>Mode</span>
+                <select
+                  :value="selectedClampMode ?? ''"
+                  :disabled="packageClampModes.length <= 1"
+                  aria-label="Recording mode"
+                  @change="changeClampMode"
+                >
+                  <option v-for="mode in packageClampModes" :key="mode" :value="mode">
+                    {{ clampModeLabel(mode) }}
+                  </option>
+                </select>
+              </label>
+              <label class="all-sweeps-toggle" :title="packageAllSweepsTitle">
                 <input
                   type="checkbox"
                   :checked="showAllSweeps"
-                  :disabled="packageNwb.recording.mode === 'mixed'"
-                  :title="packageNwb.recording.mode === 'mixed' ? 'Mixed clamp sweeps use different units. View one sweep at a time.' : undefined"
+                  :disabled="!packageAllSweepsCompatible"
                   @change="toggleAllSweeps"
                 />
                 All Sweeps
