@@ -35,7 +35,6 @@ const collection = {
       selection: 'spike',
       columns: 'nicepool_tables/all_spikes.columns.json',
       dataset: 'nicepool_tables/all_spikes.dataset.json',
-      nicepool_state: 'nicepool_tables/all_spikes.nicepool_state.json',
       nicepool_presets: 'nicepool_tables/all_spikes.nicepool_presets.json',
       pooled_csv: 'nicepool_tables/all_spikes_pooled.csv',
     },
@@ -45,7 +44,6 @@ const collection = {
       selection: 'file',
       columns: 'nicepool_tables/file_summary.columns.json',
       dataset: 'nicepool_tables/file_summary.dataset.json',
-      nicepool_state: 'nicepool_tables/file_summary.nicepool_state.json',
       nicepool_presets: 'nicepool_tables/file_summary.nicepool_presets.json',
       pooled_csv: 'nicepool_tables/file_summary_pooled.csv',
     },
@@ -117,12 +115,6 @@ const files: Record<string, string> = {
     preFilterColumns: ['sanpy_epoch'],
     aggregation: { groupByColumn: 'stem', preserveColumns: ['condition'] },
   }),
-  'nicepool_tables/all_spikes.nicepool_state.json': JSON.stringify({
-    schemaVersion: 1,
-    layout: '2x2',
-    activePlotIndex: 0,
-    plots: [{}, {}, {}, {}],
-  }),
   'nicepool_tables/all_spikes.nicepool_presets.json': JSON.stringify([
     {
       schemaVersion: 1,
@@ -141,12 +133,6 @@ const files: Record<string, string> = {
   'nicepool_tables/file_summary.dataset.json': JSON.stringify({
     rowIdColumn: 'stem',
     preFilterColumns: ['condition'],
-  }),
-  'nicepool_tables/file_summary.nicepool_state.json': JSON.stringify({
-    schemaVersion: 1,
-    layout: '2x2',
-    activePlotIndex: 0,
-    plots: [{}, {}, {}, {}],
   }),
   'nicepool_tables/file_summary.nicepool_presets.json': JSON.stringify([
     {

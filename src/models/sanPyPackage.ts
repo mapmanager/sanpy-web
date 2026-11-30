@@ -1,6 +1,6 @@
 /** Types for the SanPy package layout written by ``acqstore_dandi_export`` (format sanpy-package). */
 
-import type { ColumnSchema, DatasetInput, NicePoolPreset, NicePoolState } from '@mapmanager/nicepool'
+import type { ColumnSchema, DatasetInput, NicePoolPreset } from '@mapmanager/nicepool'
 import type { MetadataDefinitions, ResourceFetch, TraceOverlayDefinition } from './traceCollection'
 
 export const SANPY_PACKAGE_FORMAT = 'sanpy-package'
@@ -27,8 +27,7 @@ export interface SanPyPackageNicePoolTableDecl {
   selection: NicePoolTableSelection
   columns: string
   dataset: string
-  nicepool_state: string
-  nicepool_presets?: string
+  nicepool_presets: string
   pooled_csv?: string
 }
 
@@ -84,7 +83,6 @@ export interface LoadedSanPyPackageTable {
   selection: NicePoolTableSelection
   columns: ColumnSchema[]
   dataset: SanPyPackageDatasetConfig
-  nicePoolState: NicePoolState
   presets: NicePoolPreset[]
   rows: Record<string, unknown>[]
 }

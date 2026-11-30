@@ -191,16 +191,12 @@ function parseNicePoolTableDecls(raw: unknown): SanPyPackageNicePoolTableDecl[] 
         `Invalid SanPy package nicepool_tables[${index}].selection: ${quoted(entry.selection)}`,
       )
     }
-    for (const key of ['columns', 'dataset', 'nicepool_state'] as const) {
+    for (const key of ['columns', 'dataset', 'nicepool_presets'] as const) {
       if (typeof entry[key] !== 'string' || !relativePath(entry[key])) {
         throw new Error(`Invalid SanPy package nicepool_tables[${index}].${key}`)
       }
     }
-    if (entry.nicepool_presets !== undefined) {
-      if (typeof entry.nicepool_presets !== 'string' || !relativePath(entry.nicepool_presets)) {
-        throw new Error(`Invalid SanPy package nicepool_tables[${index}].nicepool_presets`)
-      }
-    }
+    // Legacy packages may still list nicepool_state; ignore it (presets-only).
     if (entry.pooled_csv !== undefined) {
       if (typeof entry.pooled_csv !== 'string' || !relativePath(entry.pooled_csv)) {
         throw new Error(`Invalid SanPy package nicepool_tables[${index}].pooled_csv`)
@@ -287,33 +283,25 @@ async function loadPackageTable(
   },
 ): Promise<LoadedSanPyPackageTable> {
   const { root, resourceFetch, signal } = options
-  const [columns, dataset, nicePoolState, presetsRaw, rows] = await Promise.all([
+  const [columns, dataset, presetsRaw, rows] = await Promise.all([
     loadJson<unknown>(packageResourceUrl(root, decl.columns), resourceFetch, signal).then((raw) =>
       parseColumnSchema(raw, decl.columns),
     ),
     loadJson<unknown>(packageResourceUrl(root, decl.dataset), resourceFetch, signal).then((raw) =>
       parseDatasetConfig(raw, decl.dataset),
     ),
-    loadJson<unknown>(packageResourceUrl(root, decl.nicepool_state), resourceFetch, signal).then((raw) =>
-      parseNicePoolState(raw, decl.nicepool_state),
-    ),
-    decl.nicepool_presets
-      ? loadJson<unknown>(packageResourceUrl(root, decl.nicepool_presets), resourceFetch, signal)
-      : Promise.resolve([]),
+    loadJson<unknown>(packageResourceUrl(root, decl.nicepool_presets), resourceFetch, signal),
     decl.pooled_csv
       ? loadCsvRows(packageResourceUrl(root, decl.pooled_csv), resourceFetch, signal)
       : Promise.resolve([]),
   ])
-  const presets = decl.nicepool_presets
-    ? parseNicePoolPresets(presetsRaw, decl.nicepool_presets)
-    : []
+  const presets = parseNicePoolPresets(presetsRaw, decl.nicepool_presets)
   return {
     id: decl.id,
     label: decl.label,
     selection: decl.selection as NicePoolTableSelection,
     columns,
     dataset,
-    nicePoolState,
     presets,
     rows,
   }

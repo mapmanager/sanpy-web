@@ -1534,7 +1534,6 @@ const footerStatus = computed(() => {
       :title="resultsTitle"
       :column-schema="activePackageTable?.columns"
       :dataset-config="activePackageTable?.dataset"
-      :nice-pool-state="activePackageTable?.nicePoolState"
       :nice-pool-presets="activePackageTable?.presets"
       :table-options="packageSource ? packageNicePoolTableOptions : null"
       :selected-table-id="packageSource ? packageNicePoolTableId : null"

@@ -8,7 +8,6 @@ import {
   type NicePoolPreset,
   type NicePoolRow,
   type NicePoolSelection,
-  type NicePoolState,
   type NicePoolTheme,
   type PlotState,
 } from '@mapmanager/nicepool'
@@ -30,8 +29,7 @@ const props = defineProps<{
   /** When set, use packaged NicePool columns instead of Zarr analysis definitions. */
   columnSchema?: ColumnSchema[]
   datasetConfig?: SanPyPackageDatasetConfig | null
-  nicePoolState?: NicePoolState | null
-  /** Packaged NicePool presets (passed through; empty for Zarr path). */
+  /** Packaged NicePool presets (first preset = default open; empty for Zarr path). */
   nicePoolPresets?: NicePoolPreset[] | null
   title?: string
   /** Optional package table switcher from ``collection.nicepool_tables``. */
@@ -125,15 +123,11 @@ function plainJson<T>(value: T): T {
 
 function installPresetsAndDefault(dataset: DatasetInput): void {
   if (!element.value) return
-  if (props.nicePoolState || props.nicePoolPresets?.length) {
-    const packagedPresets = props.nicePoolPresets?.length
-      ? plainJson(props.nicePoolPresets)
-      : []
-    if (packagedPresets.length) {
-      element.value.setNicePoolPresets(packagedPresets)
-      element.value.applyNicePoolPreset(packagedPresets[0]!.name)
-    } else if (props.nicePoolState) {
-      element.value.setState(plainJson(props.nicePoolState))
+  if (props.nicePoolPresets) {
+    const packagedPresets = plainJson(props.nicePoolPresets)
+    element.value.setNicePoolPresets(packagedPresets)
+    if (packagedPresets[0]) {
+      element.value.applyNicePoolPreset(packagedPresets[0].name)
     }
     warning.value = ''
     return
@@ -150,7 +144,6 @@ watch(
       props.definitions,
       props.columnSchema,
       props.datasetConfig,
-      props.nicePoolState,
       props.nicePoolPresets,
       props.selectedTableId,
     ] as const,
