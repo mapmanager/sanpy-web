@@ -200,13 +200,15 @@ watch(
     const state = element.value.getState()
     const active = state.plots[state.activePlotIndex]
     const dataLevel = active?.dataLevel ?? 'source'
+    // Prefer stem encoded in the bridge selection (NicePool click) over
+    // packageSelectionStem, which can lag one tick behind during file load.
     const stem =
-      props.packageSelectionStem
-      ?? stemFromNicePoolSelection({
+      stemFromNicePoolSelection({
         selection,
         rows: props.rows,
         rowIdColumn: props.datasetConfig!.rowIdColumn,
       })
+      ?? props.packageSelectionStem
     const adapted = adaptPackageSelectionForActivePlot({
       selection,
       dataLevel,

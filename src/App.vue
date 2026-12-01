@@ -755,8 +755,10 @@ function packageFocusFromIntent(
 
 /** Apply NicePool package selection: file (+ optional sweep/spike) in one viewer update. */
 async function applyPackageSelection(intent: PackageSelectionIntent): Promise<void> {
-  // Do not syncNicePoolFromMainGui here — that would echo back and replace the
-  // user's NicePool selection (often aggregate ids) with source row ids.
+  // Caller must refresh packageNicePoolSelection first. selectPackageFile still
+  // uses syncNicePool: false so load does not overwrite aggregate plot ids with
+  // source ids; the bridge update in onPackageNicePoolSelect keeps stem-change
+  // echoes aligned with the NicePool click.
   if (selectedStem.value === intent.stem && packageFile.value) {
     if (intent.sweepIndex === null && intent.spikeNumber === null) return
     const focus = packageFocusFromIntent(intent, packageSweepCount.value)
@@ -788,6 +790,13 @@ async function onPackageNicePoolSelect(primaryRowId: string): Promise<void> {
     rowIdColumn: activePackageTable.value.dataset.rowIdColumn,
   })
   if (!intent) return
+  // Keep the main→NicePool bridge on the clicked id. Otherwise selectedStem
+  // changes while packageNicePoolSelection stays on the previous catalog file,
+  // and ResultsPanel echoes that stale id onto Plotly.
+  packageNicePoolSelection.value = {
+    primaryRowId,
+    selectedRowIds: [primaryRowId],
+  }
   await applyPackageSelection(intent)
 }
 
