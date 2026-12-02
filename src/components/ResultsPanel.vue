@@ -259,8 +259,8 @@ function selection(event: Event): void { const id = (event as CustomEvent<{ prim
 .table-switch {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  font-size: 0.85rem;
+  gap: 0.3rem;
+  font-size: inherit;
 }
 .table-switch select {
   font: inherit;
