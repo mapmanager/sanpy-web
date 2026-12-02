@@ -43,6 +43,7 @@ import {
   loadSanPyPackage,
   loadSanPyPackageFile,
 } from './data/sanPyPackageLoader'
+import { shouldPushSelectionToNicePool } from './data/nicePoolSelectionPush'
 import {
   nicePoolSelectionFromMainGui,
   resolvePackageNicePoolSelection,
@@ -169,6 +170,10 @@ const showStimulus = ref(true)
 const holdXAxis = ref(false)
 /** Main GUI → NicePool selection for package tables. */
 const packageNicePoolSelection = ref<NicePoolSelection | null>(null)
+/** When true, ResultsPanel writes ``packageNicePoolSelection`` into NicePool. */
+const pushPackageSelectionToNicePool = ref(false)
+/** When true, ResultsPanel writes ``selectedPeakId`` into NicePool (Zarr). */
+const pushSelectedPeakToNicePool = ref(false)
 let recordingLoadController: AbortController | null = null
 /** Cancels in-flight plot installs (sweep scrub / All Sweeps / file swap). */
 let viewerLoadController: AbortController | null = null
@@ -319,9 +324,11 @@ function syncNicePoolFromMainGui(mode: MainGuiSelectionMode): void {
   const table = activePackageTable.value
   const stem = selectedStem.value
   if (!packageSource.value || !table || !stem) {
+    pushPackageSelectionToNicePool.value = shouldPushSelectionToNicePool('nicepool')
     packageNicePoolSelection.value = null
     return
   }
+  pushPackageSelectionToNicePool.value = shouldPushSelectionToNicePool('main-gui')
   packageNicePoolSelection.value = nicePoolSelectionFromMainGui({
     selection: table.selection,
     rows: table.rows,
@@ -597,6 +604,7 @@ function clearDetailState(): void {
   recordingPath.value = null
   packageFile.value = null
   packageNwbError.value = null
+  pushPackageSelectionToNicePool.value = shouldPushSelectionToNicePool('nicepool')
   packageNicePoolSelection.value = null
   closePackageNwb()
   peaks.value = []
@@ -608,6 +616,7 @@ function clearDetailState(): void {
   detectionParameters.value = {}
   detectionParameterDefinitions.value = {}
   analysisResultDefinitions.value = {}
+  pushSelectedPeakToNicePool.value = shouldPushSelectionToNicePool('nicepool')
   selectedPeakId.value = null
 }
 
@@ -790,9 +799,10 @@ async function onPackageNicePoolSelect(primaryRowId: string): Promise<void> {
     rowIdColumn: activePackageTable.value.dataset.rowIdColumn,
   })
   if (!intent) return
-  // Keep the main→NicePool bridge on the clicked id. Otherwise selectedStem
-  // changes while packageNicePoolSelection stays on the previous catalog file,
-  // and ResultsPanel echoes that stale id onto Plotly.
+  // Bookkeeping only: keep the bridge on the NicePool primary so a stem change
+  // during applyPackageSelection does not retain a stale catalog id. Do not push
+  // — SanPy may navigate from primary only while NicePool keeps multi-select.
+  pushPackageSelectionToNicePool.value = shouldPushSelectionToNicePool('nicepool')
   packageNicePoolSelection.value = {
     primaryRowId,
     selectedRowIds: [primaryRowId],
@@ -805,7 +815,7 @@ function onResultsSelect(id: string): void {
     void onPackageNicePoolSelect(id)
     return
   }
-  selectPeak(id)
+  selectPeak(id, { syncNicePool: false })
 }
 
 async function selectPackageFile(
@@ -1042,11 +1052,15 @@ function defaultOverlayPointId(resultId: string | null): string | null {
   return resultId && overlay ? `${resultId}:${overlay.id}` : null
 }
 
-function selectPeak(id: string | null): void {
+function selectPeak(id: string | null, options?: { syncNicePool?: boolean }): void {
+  const syncNicePool = options?.syncNicePool !== false
+  // Zarr: only push peak → NicePool for main-GUI origins (e.g. overlay click).
+  pushSelectedPeakToNicePool.value = shouldPushSelectionToNicePool(syncNicePool ? 'main-gui' : 'nicepool')
+    && !packageSource.value
   selectedPeakId.value = resultIdFromOverlay(id)
   const pointId = id?.includes(':') ? id : defaultOverlayPointId(id)
   if (viewer.value) viewer.value.setOverlays({ scatterSeries: scatterSeries(), selectedPointId: pointId })
-  if (packageSource.value) {
+  if (packageSource.value && syncNicePool) {
     syncNicePoolFromMainGui(selectedPeakId.value ? 'spike' : 'sweep')
   }
 }
@@ -1547,7 +1561,9 @@ const footerStatus = computed(() => {
       :table-options="packageSource ? packageNicePoolTableOptions : null"
       :selected-table-id="packageSource ? packageNicePoolTableId : null"
       :package-selection="packageNicePoolSelection"
+      :push-package-selection="pushPackageSelectionToNicePool"
       :package-selection-stem="selectedStem"
+      :push-selected-peak="pushSelectedPeakToNicePool"
       @select="onResultsSelect"
       @select-table="selectPackageNicePoolTable"
     />

@@ -38,10 +38,20 @@ const props = defineProps<{
   /** Main-GUI → NicePool selection (package tables). */
   packageSelection?: NicePoolSelection | null
   /**
+   * When true, write ``packageSelection`` into NicePool. Main-GUI sync sets this;
+   * NicePool-originated App updates leave it false so multi-select is not collapsed.
+   */
+  pushPackageSelection?: boolean
+  /**
    * Current catalog stem from the main GUI. Preferred for aggregate plots so
    * empty-sweep source selections still highlight the file group.
    */
   packageSelectionStem?: string | null
+  /**
+   * When true, write ``selectedPeakId`` into NicePool (Zarr path). Main-GUI peak
+   * changes set this; NicePool-originated selects leave it false.
+   */
+  pushSelectedPeak?: boolean
 }>()
 const emit = defineEmits<{ select: [id: string]; selectTable: [id: string] }>()
 const element = ref<NicePoolElement | null>(null)
@@ -187,16 +197,19 @@ watch(
 // Zarr path: peak ids match NicePool ``spikeNumber`` row ids.
 watch(() => props.selectedPeakId, (id) => {
   if (isPackageTable()) return
+  if (!props.pushSelectedPeak) return
   element.value?.setPrimarySelection(id)
 })
 // Package path: App maps file/sweep/spike → pooled source row ids; adapt for
 // aggregate plots (file → aggregate:stem:"…") so the swarm highlights.
+// Only push when ``pushPackageSelection`` is set (main-GUI → NicePool). A
+// NicePool lasso/click may update bridge bookkeeping without requesting a push.
 watch(
-  () => [props.packageSelection, props.packageSelectionStem] as const,
-  async ([selection]) => {
-    if (!isPackageTable() || !selection || !element.value) return
+  () => [props.packageSelection, props.packageSelectionStem, props.pushPackageSelection] as const,
+  async ([selection, _stem, push]) => {
+    if (!push || !isPackageTable() || !selection || !element.value) return
     await nextTick()
-    if (!element.value) return
+    if (!element.value || !props.pushPackageSelection) return
     const state = element.value.getState()
     const active = state.plots[state.activePlotIndex]
     const dataLevel = active?.dataLevel ?? 'source'
@@ -209,6 +222,7 @@ watch(
         rowIdColumn: props.datasetConfig!.rowIdColumn,
       })
       ?? props.packageSelectionStem
+      ?? null
     const adapted = adaptPackageSelectionForActivePlot({
       selection,
       dataLevel,
