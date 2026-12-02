@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { BookOpen, ExternalLink, Moon, Sun } from '@lucide/vue'
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   SignalViewerWidget,
   type InMemorySignalSourceOptions,
@@ -36,6 +36,8 @@ import {
 } from './data/packageNwbIcephys'
 import { SanPyPackageSignalSource } from './data/sanPyPackageSignalSource'
 import { loadSanPyTable, nicePoolRows, type AnalysisRow } from './data/sanPyTable'
+import { openSanPyRoot } from './data/collectionEntry'
+import { collectionQueryParam } from './data/collectionQueryParam'
 import { createDirectoryFetch, directoryPickerSupported, pickTraceCollection } from './data/resourceFetch'
 import { dandisetColumns, loadDandiset, type LoadedDandiset } from './data/dandisetLoader'
 import {
@@ -634,6 +636,47 @@ async function openPackageCollection(next: LoadedSanPyPackage): Promise<void> {
   if (stem) await selectPackageFile(stem)
 }
 
+async function openZarrCollection(next: LoadedSanPyCollection): Promise<void> {
+  dandiset.value = null
+  packageSource.value = null
+  loadedPackageStems.value = new Set()
+  source.value = next
+  clearDetailState()
+  const firstId = next.collection.members[0]?.id
+  if (firstId) await selectRecording(firstId)
+}
+
+function replaceCollectionQueryParam(collectionUrl: string | null): void {
+  const page = new URL(location.href)
+  if (collectionUrl) page.searchParams.set('collection', collectionUrl)
+  else page.searchParams.delete('collection')
+  history.replaceState(null, '', page)
+}
+
+async function openCollectionFromQuery(): Promise<void> {
+  let collectionUrl: string | null
+  try {
+    collectionUrl = collectionQueryParam(location.href)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  if (!collectionUrl) return
+  await perform(async () => {
+    setLoadingDetail('Loading collection…')
+    closeMetadataPanels()
+    nicePoolOpen.value = false
+    const opened = await openSanPyRoot(collectionUrl)
+    if (opened.kind === 'package') await openPackageCollection(opened.loaded)
+    else await openZarrCollection(opened.loaded)
+    replaceCollectionQueryParam(collectionUrl)
+  })
+}
+
+onMounted(() => {
+  void openCollectionFromQuery()
+})
+
 async function openRemoteDandiset(): Promise<void> {
   await perform(async () => {
     setLoadingDetail('Loading Dandiset catalog…')
@@ -645,9 +688,7 @@ async function openRemoteDandiset(): Promise<void> {
     packageSource.value = null
     loadedPackageStems.value = new Set()
     dandiset.value = next
-    const page = new URL(location.href)
-    page.searchParams.delete('collection')
-    history.replaceState(null, '', page)
+    replaceCollectionQueryParam(null)
   })
 }
 
@@ -670,9 +711,7 @@ async function openFolder(): Promise<void> {
     const root = new URL(`https://local.sanpy/${encodeURIComponent(handle.name)}/`)
     const collection = await loadSanPyPackage(root, createDirectoryFetch(handle, root))
     await openPackageCollection(collection)
-    const page = new URL(location.href)
-    page.searchParams.delete('collection')
-    history.replaceState(null, '', page)
+    replaceCollectionQueryParam(null)
   })
 }
 
