@@ -653,15 +653,32 @@ function replaceCollectionQueryParam(collectionUrl: string | null): void {
   history.replaceState(null, '', page)
 }
 
-async function openCollectionFromQuery(): Promise<void> {
-  let collectionUrl: string | null
-  try {
-    collectionUrl = collectionQueryParam(location.href)
-  } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : String(reason)
-    return
-  }
-  if (!collectionUrl) return
+/** Hard-coded header samples (package vs remote Dandiset). */
+const DEFAULT_SAMPLE_COLLECTION_URL =
+  'https://data.mapmanager.net/sanpy-web/datasets/001261_dandi_export/'
+
+type SampleOpenOption =
+  | { id: string; label: string; kind: 'collection'; url: string }
+  | { id: string; label: string; kind: 'dandiset'; dandisetId: string }
+
+const SAMPLE_OPEN_OPTIONS: SampleOpenOption[] = [
+  {
+    id: '001261-analysis',
+    label: 'Dandiset 001261 Analysis',
+    kind: 'collection',
+    url: DEFAULT_SAMPLE_COLLECTION_URL,
+  },
+  {
+    id: '001261-dandiset',
+    label: 'Dandiset 001261',
+    kind: 'dandiset',
+    dandisetId: '001261',
+  },
+]
+
+const selectedSampleId = ref('')
+
+async function openRemoteCollection(collectionUrl: string): Promise<void> {
   await perform(async () => {
     setLoadingDetail('Loading collection…')
     closeMetadataPanels()
@@ -671,6 +688,22 @@ async function openCollectionFromQuery(): Promise<void> {
     else await openZarrCollection(opened.loaded)
     replaceCollectionQueryParam(collectionUrl)
   })
+}
+
+async function openCollectionFromQuery(): Promise<void> {
+  let collectionUrl: string | null
+  try {
+    collectionUrl = collectionQueryParam(location.href)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  if (!collectionUrl) {
+    selectedSampleId.value = SAMPLE_OPEN_OPTIONS[0]!.id
+    await openRemoteCollection(DEFAULT_SAMPLE_COLLECTION_URL)
+    return
+  }
+  await openRemoteCollection(collectionUrl)
 }
 
 onMounted(() => {
@@ -690,6 +723,17 @@ async function openRemoteDandiset(): Promise<void> {
     dandiset.value = next
     replaceCollectionQueryParam(null)
   })
+}
+
+async function openSelectedSample(): Promise<void> {
+  const sample = SAMPLE_OPEN_OPTIONS.find((item) => item.id === selectedSampleId.value)
+  if (!sample) return
+  if (sample.kind === 'collection') {
+    await openRemoteCollection(sample.url)
+    return
+  }
+  dandisetInput.value = sample.dandisetId
+  await openRemoteDandiset()
 }
 
 function markPackageStemLoaded(stem: string): void {
@@ -899,9 +943,6 @@ async function selectPackageFile(
           if (!signal.aborted && packageSource.value === collection && dandiset.value === remote && selectedStem.value === stem) {
             nwbDownload.value = update
           }
-        },
-        onDownloadStatus: (detail) => {
-          if (!signal.aborted) setLoadingDetail(`${detail} — ${label}`)
         },
       })
     } catch (error) {
@@ -1239,7 +1280,7 @@ const footerStatus = computed(() => {
     case 'saving':
       return 'NWB downloaded · Saving to browser cache…'
     case 'cached':
-      return 'Ready · NWB cached'
+      return `Ready · NWB '${packageFileLabel()}' cached`
     case 'cache-failed':
       return 'Ready · NWB could not be saved to browser cache'
     case 'download-failed':
@@ -1247,6 +1288,14 @@ const footerStatus = computed(() => {
     default:
       return collectionOpen.value ? 'Ready' : 'No collection open'
   }
+})
+
+/** 0–100 while background NWB fill runs; otherwise null (no bar). */
+const nwbDownloadPercent = computed(() => {
+  if (loading.value || error.value || packageNwbError.value) return null
+  const download = nwbDownload.value
+  if (download?.state !== 'downloading' || download.total <= 0) return null
+  return Math.min(100, Math.round((100 * download.done) / download.total))
 })
 
 </script>
@@ -1271,7 +1320,18 @@ const footerStatus = computed(() => {
         <button :disabled="loading || !dandisetInput.trim()">Open Dandiset</button>
         <input v-model="dandisetInput" placeholder="001261 or DANDI URL" aria-label="Dandiset ID or URL" />
       </form>
-      <button :disabled="loading || !directoryPickerSupported()" @click="openFolder">Open local folder</button>
+      <select
+        v-model="selectedSampleId"
+        :disabled="loading"
+        aria-label="Open sample dataset"
+        @change="openSelectedSample"
+      >
+        <option disabled value="">Samples…</option>
+        <option v-for="sample in SAMPLE_OPEN_OPTIONS" :key="sample.id" :value="sample.id">
+          {{ sample.label }}
+        </option>
+      </select>
+      <button :disabled="loading || !directoryPickerSupported()" @click="openFolder">Open Local</button>
       <div class="loaded-dandiset-url">
         <a v-if="loadedDandisetUrl" :href="loadedDandisetUrl" :title="loadedDandisetUrl"
           target="_blank" rel="noopener noreferrer" :aria-label="`Loaded Dandiset URL: ${loadedDandisetUrl}`">
@@ -1610,7 +1670,19 @@ const footerStatus = computed(() => {
       <span>{{ panelRecordingName === 'Recording' && !detailOpen ? 'No recording' : panelRecordingName }}</span>
       <span>Sweep {{ recording || packageNwb ? sweepNumber : '—' }}</span>
       <span v-if="!dandiset">Peaks {{ peaks.length }}</span>
-      <span class="app-footer__status" :class="{ error: error }">{{ footerStatus }}</span>
+      <span class="app-footer__status" :class="{ error: error }">
+        <span class="app-footer__status-text">{{ footerStatus }}</span>
+        <span
+          v-if="nwbDownloadPercent != null"
+          class="app-footer__download-bar"
+          role="progressbar"
+          :aria-valuenow="nwbDownloadPercent"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <span class="app-footer__download-bar-fill" :style="{ width: `${nwbDownloadPercent}%` }" />
+        </span>
+      </span>
     </footer>
   </div>
 </template>

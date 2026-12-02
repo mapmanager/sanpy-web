@@ -79,7 +79,6 @@ export class PackageNwbFile {
    * @param url - Absolute NWB URL
    * @param signal - Optional abort signal
    * @param options.assetId - Optional DANDI asset id for stable cache keys
-   * @param options.onDownloadStatus - Reports the active transport
    */
   static async open(
     url: URL,
@@ -88,7 +87,6 @@ export class PackageNwbFile {
       assetId?: string | null
       dandisetId?: string | null
       fileSize?: number
-      onDownloadStatus?: (detail: string) => void
       onDownloadUpdate?: (update: NwbDownloadUpdate) => void
     },
   ): Promise<PackageNwbFile> {
@@ -111,7 +109,6 @@ export class PackageNwbFile {
       }
 
       if (!options?.assetId) throw new Error('A DANDI asset ID is required to stream this NWB.')
-      options.onDownloadStatus?.('Opening NWB with byte ranges…')
       const fileSize = options.fileSize ?? await fetchDandiAssetContentSize(options.assetId, signal, {
         sandbox: url.hostname === 'api.sandbox.dandiarchive.org',
       })
